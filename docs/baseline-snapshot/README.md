@@ -78,6 +78,21 @@ java -jar ../../Magneto/magneto-engine/target/magneto-engine-1.0.jar \
 
 用 `python3 docs/baseline-snapshot/compare.py <run-output-dir> <run.log>` 一键核对。
 
+> **注意（12/8 实测，阶段 B 会反复碰到）**：上面的复现命令是**裸 java 调用**，
+> 而 `scripts/run_projection_experiment.sh` 还会传 `-vul <CVE>`，且参数顺序不同。
+> 因此用脚本跑出来的 `off` 臂去比对，`key log` 一项会**恒定**报
+> `1 added, 1 removed`，差异就在 `input args` 那一行：
+>
+> ```
+> + input args: [-p, <PROJECT>, -vul, CVE-2019-10086, -output, <OUTPUT>, -skipFuzz]
+> - input args: [-p, <PROJECT>, -skipFuzz, -output, <OUTPUT>]
+> ```
+>
+> 这是**复现命令与脚本的入参差异，不是行为回归**——用 HEAD 版本的脚本重跑得到的是
+> 逐字相同的这一处差异，而三个 JSON 产物（判据 1—3）全部 PASS。
+> 判定 `off` 模式是否仍与基线一致时，**以三个 JSON 为准**；
+> 若要让 `key log` 也全绿，就用上面的裸 java 命令复现，别用脚本。
+
 ## 完整 fuzz 案例：复用已有结果
 
 S0 要求「1 个真实 CVE 案例完整流程可运行（或已有可复现的运行记录）」。

@@ -98,7 +98,9 @@ ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 # local run artifacts (S0+ baseline/projection runs)
-runs/
+# 用 runs/* 而非 runs/ ——后者会把整个目录排除掉，导致无法再单独跟踪 runs/README.md
+runs/*
+!runs/README.md
 
 # ...but the S0 baseline snapshot output IS tracked
 !docs/baseline-snapshot/output/
@@ -106,3 +108,15 @@ runs/
 
 # 图形源文件需要跟踪（根 .gitignore 的 *.svg 会连论文插图源文件一起排除）
 !docs/figures/*.svg
+
+# 工具脚本源文件需要跟踪（上面 IntelliJ 段的 *.js 会连 scripts/validate-katex.js 一起排除）
+!scripts/*.js
+
+# Node 依赖不入库：scripts/package.json 声明依赖，用 `cd scripts && npm i` 还原。
+# 必须放在上面的 *.js 负向规则之后——否则 scripts/node_modules 里的 js 会被重新纳入。
+node_modules/
+
+# 批跑队列不入库：它是 make_skipfuzz_queue.py 从 dataset/dataset_v1.csv 现生成的中间产物，
+# 入库就会与生成器漂移（生成器改了、committed 的队列还是旧的，跑出来的批次无人能复现）。
+# 要复现某一批就重跑一次生成器；真正需要留证的是 batch_runner 写在实验根目录的 MANIFEST。
+dataset/queue-*.tsv

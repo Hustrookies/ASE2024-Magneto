@@ -1,0 +1,12 @@
+{
+  "name": "magneto-scripts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "阶段 B 实验脚本的 Node 依赖。仅 validate-katex.js 需要（校验论文草稿的 KaTeX 公式）。node_modules 不入库。",
+  "scripts": {
+    "validate-katex": "node validate-katex.js"
+  },
+  "dependencies": {
+    "katex": "^0.16.9"
+  }
+}

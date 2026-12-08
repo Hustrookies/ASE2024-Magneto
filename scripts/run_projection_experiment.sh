@@ -36,7 +36,10 @@ FUZZ_TIME=20000
 CHAINS=2
 RETRY=1
 SKIP_FUZZ=0
-JAR="$REPO_ROOT/Magneto/magneto-engine/target/magneto-engine-1.0.jar"
+# batch_runner.sh 冻结的 jar 副本优先于 target 下的构建产物：Maven 会**原地覆盖**
+# target/magneto-engine-1.0.jar，跨夜批次若被开发动作重建就会静默换 jar（阶段 A 踩过）。
+# 显式 --jar 仍可覆盖，便于手工复现。
+JAR="${MAGNETO_FROZEN_JAR:-$REPO_ROOT/Magneto/magneto-engine/target/magneto-engine-1.0.jar}"
 GROUNDTRUTH="$REPO_ROOT/Magneto/groundtruth"
 INJECT=1
 TAG=""
@@ -98,6 +101,17 @@ mkdir -p "$MODE_DIR"
 FUZZ_ARGS=()
 [[ $SKIP_FUZZ -eq 1 ]] && FUZZ_ARGS+=("-skipFuzz")
 
+# JVM 参数。-Xmx 只在 MAGNETO_XMX 明确给出时才加：传空的 -Xmx 会让 java 直接报参数错误。
+# 上限建议 1500m —— 本机仅约 1 GB 可用内存，抬到 2g 会把宿主机推进 swap。
+JVM_OPTS=(-Dmagneto.llm.calls.metric=true)
+[[ -n "${MAGNETO_XMX:-}" ]] && JVM_OPTS+=("-Xmx$MAGNETO_XMX")
+
+# 溯源元数据：聚合脚本用 jar-sha256.txt 做跨 rep 一致性校验，不一致直接拒绝出数据。
+JAR_SHA256="$(sha256sum "$JAR" | awk '{print $1}')"
+GIT_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+
+FAILED_REPS=()
+
 for ((rep = 1; rep <= REPS; rep++)); do
   RUN_DIR="$MODE_DIR/rep$rep"
   rm -rf "$RUN_DIR"
@@ -117,23 +131,43 @@ for ((rep = 1; rep <= REPS; rep++)); do
     [[ $INJECT -eq 0 ]] && echo "config.projection-inject-constraints=false"
   } > "$RUN_DIR/application.properties"
   chmod 600 "$RUN_DIR/application.properties"
+  echo "$JAR_SHA256" > "$RUN_DIR/jar-sha256.txt"
+  echo "$GIT_HEAD"   > "$RUN_DIR/git-head.txt"
 
   # gpt-cache 必然被清掉：上面 rm -rf "$RUN_DIR" 已删除整个运行目录。
   # 这是刻意的——缓存命中会让 off/full 的对照失去意义（SPEC 5 风险表）。
 
   echo "[$MODE rep$rep] running..."
   set +e
-  # -Dmagneto.llm.calls.metric=true 让工具把真实 LLM API 请求数写进 output/llm-calls.txt。
-  # 该文件默认不生成，开启后也不影响 fuzz 行为，因此 off 臂与 full 臂的计数口径可比。
-  ( cd "$RUN_DIR" && java -Dmagneto.llm.calls.metric=true -jar "$JAR" -p "$PROJECT" -vul "$CVE" \
-      -output "$RUN_DIR/output" ${FUZZ_ARGS[@]+"${FUZZ_ARGS[@]}"} > run.log 2>&1 )
+  # JVM_OPTS 里的 -Dmagneto.llm.calls.metric=true 让工具把真实 LLM API 请求数写进
+  # output/llm-calls.txt。该文件默认不生成，开启后也不影响 fuzz 行为，故 off 与 full 口径可比。
+  # 命令行先写进 run.log 头部，使 JVM 参数（含 -Xmx）事后可查；这几行不匹配
+  # baseline-snapshot/compare.py 的 key_lines 过滤规则，不影响 off 模式与基线的一致性判定。
+  {
+    echo "# cmd: java ${JVM_OPTS[*]} -jar $JAR -p $PROJECT -vul $CVE -output $RUN_DIR/output ${FUZZ_ARGS[*]}"
+    echo "# jar_sha256: $JAR_SHA256"
+    echo "# git_head: $GIT_HEAD"
+  } > "$RUN_DIR/run.log"
+  ( cd "$RUN_DIR" && java "${JVM_OPTS[@]}" -jar "$JAR" -p "$PROJECT" -vul "$CVE" \
+      -output "$RUN_DIR/output" ${FUZZ_ARGS[@]+"${FUZZ_ARGS[@]}"} >> run.log 2>&1 )
   status=$?
   set -e
   echo "[$MODE rep$rep] exit=$status"
   echo "$status" > "$RUN_DIR/exit-status"
+  if [[ $status -ne 0 ]]; then FAILED_REPS+=("rep$rep(exit=$status)"); fi
 done
 
+# 聚合照跑：失败轮次的 summary.json 正是诊断输入，不该因为有一轮崩了就什么都不产出。
 python3 "$REPO_ROOT/scripts/aggregate_projection_results.py" \
   --mode-dir "$MODE_DIR" --mode "$MODE" --reps "$REPS"
 
 echo "[$MODE] done -> $MODE_DIR/steps.csv , $MODE_DIR/summary.json"
+
+# JVM 失败必须让本脚本自身也非零退出。此前退出码只写进 exit-status 就照常 exit 0，
+# 而 batch_runner.sh 判定 status 只看外层 rc —— 于是崩溃的一轮被记成 ok、批跑收尾还打印
+# 全绿，B2/B3「exit-status=0 的 rep ≥N」这条判据就彻底失去了信号来源（评审 C1 实测）。
+if [[ ${#FAILED_REPS[@]} -gt 0 ]]; then
+  echo "ERROR: ${#FAILED_REPS[@]}/$REPS 个 rep 的 JVM 非零退出: ${FAILED_REPS[*]}" >&2
+  echo "       聚合产物已生成，但这一批不可直接用于统计；逐 rep 查 run.log 定位后重跑。" >&2
+  exit 1
+fi

@@ -1,0 +1,444 @@
+# SPEC2：证据规模化与反馈闭环最小版（12 月阶段 B）
+
+> 对应计划：[12月任务清单与实现方案.md](../dec26/12月任务清单与实现方案.md) D0—D9
+>
+> 前置：[SPEC.md](SPEC.md)（阶段 A，S0—S5 全部验收通过）。基线 commit **`f18be25f`**，分支 `projection`。
+>
+> 工程：`ASE2024-Magneto/Magneto`（Java 8 + Soot 4.5.0 + Spring Boot 2.7.17）
+>
+> 状态：**未开始**（B0—B5 待执行）。本 SPEC 由 12/7 的计划评审与实测勘察产出，代码地图中的行号均已核对。
+>
+> 验收证据（待产出，路径预留）：`dataset/`（B1）、`experiments/dec-screen/`（B2）、
+> `experiments/dec-deep/`（B3，含 **PREREG.md**）、`experiments/dec-budget/`（B3）、
+> `experiments/dec-feedback/`（B4）、`runs/README.md`（B0）、`../dec26/中期进度报告.md`（B5）
+
+---
+
+## 1. 目标与非目标
+
+**目标（阶段 B，12/7—12/31）：**
+
+1. **把创新点一的证据做硬**——11 月只有 3 个案例、注入消融 n=5 且 p≈0.55、并跑在工具自己告警"不具判别力"的 20—40 s 预算下。阶段 B 要在 **60 s 预算**、**分层统计**、**预注册判据**下重做，规模扩到 18 对广度筛 + 5 对 × 20 轮深度消融；
+2. **建成统一数据集 V1**——curate `Evaluation_Data/` 中现成的 **84 个（客户端, 漏洞）对**（49 客户端 × 32 漏洞，三方 baseline 覆盖完全重合），做构建验证与链稳定性预检；
+3. **补上 11 月没做的生产预算耗时对照**——600 s 预算下的耗时/LLM 对照，回答"短预算伪影消除后收益方向是否改变"；
+4. **实现反馈闭环最小可验证版**——断点步骤完整 fuzz 失败后的定长「诊断 → 精炼约束 → 检索经验 → 重试」，含触发计数与独立 LLM 计数；
+5. **机时与磁盘治理**——2 核 / 3 GB 内存 / 15 GB 可用磁盘下，让 ~78 h 串行批跑与 ~700 轮产物可容纳、可续跑、可校验；
+6. 中期检查材料与相关工作第 2 章。
+
+**非目标（明确顺延至 1 月，阶段 B 不做）：**
+
+- **ReAct 自主编排的 Fuzzing Supervisor**（动态决策 mutate/diagnose/refine/回退/终止）——决策不确定性会破坏阶段 B 统计结论的归因；阶段 B 只做**定长循环**；
+- **回退到前一断点重调**——需跨步骤状态管理，且破坏分层实验设计；
+- **误报提前终止**——缺误报 ground truth 标注；
+- **约束净化（支持度剪枝）**——k≤3 轮重试下每条约束的支持度证据太薄，测不出剪枝收益；
+- **经验净化 / 上下文净化**——依赖 Experience Store 积累足够历史；
+- **三层漏斗第二层（数据流可满足性）与第三层（客户端现场可满足性）**；
+- **历史脆弱分数**——依赖 Experience Store + 净化后的可信经验；
+- **阈值 τ 系统标定、复杂度分级 fuzz 预算消融**（后者已实现、默认关闭，开启会给对照引入第二个变量）；
+- **符号级约束表达**——阶段 A 的值级投影已支撑本月结论；
+- **RNG 播种**（`RandomUtil`/`InputGenerator` 加可配置种子以获得真配对与可复现性）——阶段 B 用分层 CMH 规避伪配对问题，播种做完才能把分析升级为真配对；
+- **Mimicry (Transfer) / Vesta 独立复现**——三方 baseline 数据一律按仓库录制结果引用并披露来源。
+
+---
+
+## 2. 代码地图（已勘察，行号对应 `f18be25f`）
+
+| 组件 | 位置 | 与阶段 B 的关系 |
+|---|---|---|
+| **链循环（B4 挂载点外层）** | `Magneto.java` `fuzzVulCallChain()` L258—291；`StepFuzzRunner` 在 **L263 循环外构造一次**，链循环 L268—273 | 同一实例处理所有链 → 同 classloader、同静态字段。这一点在 B0 的埋点核实中是关键证据 |
+| 输出目录准备 | `Magneto.java` `prepareOutputDir()` L65—68，仅在 `run()` L376—377 调用**一次** | 排除了"中途删除 output 目录"这一假设 |
+| `OUTPUT_DIR` 定义与赋值 | `config/GlobalConfiguration.java` L22（`OUTPUT_DIR_PATH`）、L32（`OUTPUT_DIR`）；`MagnetoApplication.java` L67—72 依 `-output` 重赋值 | B0/B3 的产物路径基准；两次构造路径相同已由插桩验证 |
+| **分步 fuzz 循环（B4 核心改造点）** | `fuzz/runner/StepFuzzRunner.fuzzCallChain()`：投影块 L120—134、步骤循环 L136、非断点分派 L173—195、完整 fuzz 路径 L197—216（重试循环 **L208—215**）、埋点 L218—245 | B4 的定长重试挂在 L208—215 的重试循环之后；埋点 L218—245 需扩字段 |
+| 单次合成（非断点路径） | `StepFuzzRunner.trySingleShotSynthesis()` L299 | 阶段 A 已实现，B 阶段不改；其失败升级路径是 B4 重试的对照 |
+| 单步 fuzz 实现 | `StepFuzzRunner.fuzzing()` 重载 L372 / L383；预算循环 **L409—411**（`while (elapsed <= maxFuzzTime)`） | **`maxFuzzTime` 是逐步预算**，单轮上界 = 断点数 × 预算 × 链数 → B3 生产预算批次必须加硬 timeout |
+| 共享校验谓词 | `StepFuzzRunner.validateInvokeResult()` L815 | 阶段 A 的核心不变量："分类只决定是否搜索，不决定是否算成功"。B4 的重试路径**必须复用同一谓词**，不得新造成功判据 |
+| 种子回填 / 单步污点分析 | `StepFuzzRunner.fixContext()` L474；`analysisMethodCallStep()` L1001 | B4 重试时重新合成种子复用 `fixContext` |
+| 埋点落盘 | `staticanalysis/projection/ProjectionStepLog.java`：`TRUNCATED_THIS_RUN` 守卫 L26—39、`append()` L41—51（`catch(Throwable)` 吞异常仅打 warn） | B0 已核实守卫有效；`append` 静默失败的风险由 B0-a 的回退硬化在**消费端**兜住 |
+| 埋点记录 | `staticanalysis/projection/StepRecord.java` L16—48（12 字段） | B4 需扩 `feedback_*` 字段 |
+| 投影配置开关 | `config/ConfigProperty.java` L34—83（`projection-mode` / `-skip-llm-for-passthrough` / `-grade-fuzz-budget` / `-inject-constraints`） | B4 新增 `feedback-*` 开关，沿用同一模式（**默认关闭**） |
+| 实验脚本 | `scripts/run_projection_experiment.sh`：`FUZZ_TIME` 默认 **L35 = 20000**、短预算告警 **L90—91**、`-output` L129、`--jar` 选项、`--skip-fuzz` | B2/B3 **必须显式传 `--fuzz-time 60000`**；`--jar` 是 B0 jar 冻结副本的挂载点 |
+| 聚合脚本 | `scripts/aggregate_projection_results.py`：`run.log` 为权威源 L85—99、**jsonl 静默回退 L101—111**、`log_gpt_answers` L132—139、`step rows` 打印 L249 | B0-a 把 L101—111 的回退改为默认硬失败；B0（D6-b）需让它能读 `run.log.gz` |
+| 模式对比 | `scripts/compare_modes.py` | B2/B3 沿用；11 月已修过"凭证检查放过 off 臂导致伪造 PASS"的缺陷 |
+| **数据集语料** | `Evaluation_Data/ours-evaluate/<客户端>/<漏洞>/result.json`（84 份）；`vesta-evaluate`、`mimicry-evaluate` 为 **`<漏洞>/<客户端>/`反向布局**（各 84 份，三方交集 = 84） | B1 的输入。**布局方向相反 + 客户端路径可多级**，必须按各自方向归一化 |
+| 漏洞元数据 | `Magneto/groundtruth/<vuln>/metainfo.json`（32 个，全部可解析）：`groupId`/`artifactId`（21 个 GA）、`complete_version`、`testcases[]`（`vulMethodSignature`、`exceptedThrowable` 13 种、`needValidateReturnValue`） | B1 schema 字段来源。**无 `vulType` 字段**（11 月计划的 schema 写错了） |
+| 客户端源码 | `Evaluation_Data/client-apps/`（49 个工程，45 个 pom） | B1 构建验证对象；12/7 探针 `adyen-api` exit=0、24 链、静态 285 s |
+| 预计算调用链 | `Evaluation_Data/groundtruth/<client>/{public,private}-call-chains.json`（32 个客户端有） | B1 链签名的可选第三方参照 |
+| **11 月旧产物** | `runs/v3-{validator,idworker,qlexpress}/`（2.2 GB） | ⚠️ **产出于 `5c2c92ac` 修复前 19—36 分钟**（三批分别 36/28/19 min，按 `exit-status` mtime 实测），其 `projection-steps.jsonl` 仅含最后一条链；再分析必须以 `run.log` 为权威源。B0-b 须落警示文件 |
+
+---
+
+## 3. 总体设计
+
+### 3.1 数据集 V1 schema 与链签名
+
+**`dataset/dataset_v1.csv`（19 列，84 行）**
+
+```
+pair_id            = <client_module>__<vuln_id>
+client_repo        路径首段（如 CarStoreApi）
+client_module      完整相对路径（如 CarStoreApi/account/account-web）
+vuln_id            ours-evaluate 路径末段
+upstream_ga        metainfo.json 的 groupId:artifactId
+affected_versions  metainfo.json 的 complete_version
+vul_method_signature / testcase_class / testcase_method
+expected_throwable       13 种；17 个 testcase 为 None（此时靠返回值校验）
+validate_return_value    needValidateReturnValue
+ours_result / vesta_result / mimicry_result    三方 result.json 相对路径（注意布局方向相反）
+client_source_path / groundtruth_path
+build_status       ∈ {ok, failed, oom, timeout, skipped}   ← B1 回填
+chain_stability    ∈ {stable, unstable}                    ← B1 回填
+notes
+```
+
+**链签名（chain signature）**：一条链的**方法签名序列的哈希**。
+
+- 不用链的**条数**：条数相同不代表是同一条链；
+- 不用 **`chain_index`**：`validator` 有 6 条 puring 链但只 fuzz 2 条，索引相同的两臂未必对应同一条链；
+- 判据：同一 (客户端, 漏洞) 的 3 次 `--skip-fuzz` 运行，**链签名集合相等 → `stable`**，否则 `unstable`；
+- 动机：QLExpress 的 puring 链数曾在 74/165/613/687 间波动，导致 11 月两臂实际跑的是不同的链、LLM 请求数"反而更高"的假象。
+
+原始 3 次签名落盘到 `dataset/chain_signatures.json`，使判定可审计。
+
+### 3.2 反馈闭环数据模型（新增 `com.magneto.feedback` 包）
+
+```java
+enum FailureCategory {
+    COMPILE_ERROR,          // 生成的种子编译不过
+    RUNTIME_EXCEPTION,      // 执行抛异常
+    TARGET_UNREACHED,       // 未到达目标函数 Fᵢ₋₁
+    REACHED_NOT_TRIGGERED,  // 到达但未触发漏洞条件
+    TIMEOUT                 // 预算耗尽
+}
+
+class FailureDiagnosis {
+    FailureCategory category;
+    double score;               // [0,1]，越高表示越接近成功
+    String errorMessage;
+    String uncoveredPathHint;   // 未覆盖的代码路径摘要
+}
+
+class FailureDiagnoser {
+    FailureDiagnosis diagnose(Seed seed, InvokeMethodResult result, List<String> constraints);
+}
+
+class ConstraintRefiner {
+    // 只增不剪（约束净化顺延 1 月）；单次输出 ≤5 条，防膨胀
+    List<String> refine(List<String> oldConstraints, FailureDiagnosis d, String execTrace);
+}
+
+class ExperienceRecord {        // Experience Store 的一行 JSONL
+    String caseId; int step; FailureCategory category; double score;
+    List<String> constraints; String outcome;
+}
+
+class ExperienceStore {
+    void record(ExperienceRecord r);
+    List<ExperienceRecord> retrieveTopK(FailureCategory c, double scoreBand, int k);  // k 默认 3；空库返回空列表不抛异常
+}
+```
+
+**设计红线（继承阶段 A）**：重试路径**必须复用 `validateInvokeResult`（L815）这一共享校验谓词**。
+闭环只改变"是否再试一次"，绝不改变"什么算成功"。
+
+### 3.3 集成方式（`StepFuzzRunner.fuzzCallChain` 断点步骤内）
+
+```
+断点步骤 i（现有完整流程 L197—216）:
+    result = fuzzing(..., constraints, budget)          // 原逻辑不动
+    if (result == null && feedbackMaxRetries > 0):       // 默认 0 → 整段短路
+        for (r = 1; r <= feedbackMaxRetries && result == null; r++):
+            d = FailureDiagnoser.diagnose(seed, lastResult, constraints)
+            feedbackTriggerCount++                       // ← 必须埋，见 3.5
+            hints = ExperienceStore.retrieveTopK(d.category, band(d.score), k)
+            constraints = ConstraintRefiner.refine(constraints, d, trace)   // ≤5 条增量
+            PromptGenerator 注入 constraints + hints
+            result = fuzzing(..., constraints, budget)
+            ExperienceStore.record(caseId, i, d.category, d.score, constraints, outcome(result))
+    // 无论是否重试，成功判据始终是 validateInvokeResult
+```
+
+**为什么必须埋 `feedbackTriggerCount`**：阶段 A 的 `REACHABILITY OBLIGATION` 提示因被聚合字段 `kind`
+掩盖，**在真实运行中一次都没输出过**，而当时那次注入消融就此测了一个残缺的 prompt。
+没有触发计数，"闭环无效果"与"闭环根本没跑起来"在数据上完全无法区分。
+
+### 3.4 配置开关（`ConfigProperty` 新增）
+
+| 配置项 | 取值 | 语义 |
+|---|---|---|
+| `config.feedback-max-retries` | int，默认 **0** | 断点步骤完整 fuzz 失败后的「诊断→精炼→重试」上限。**0 = 完全关闭**，此时代码路径与 `f18be25f` 逐字节等价（B4 以 `full` 臂 prompt 集 diff 为空验收） |
+| `config.feedback-experience-k` | int，默认 3 | Experience Store 的 Top-k 检索条数 |
+| `config.feedback-store-path` | 路径 | Experience Store 的 JSONL 位置；默认落在 `OUTPUT_DIR` 下 |
+| `config.feedback-constraints-max` | int，默认 5 | Constraint Refiner 单次输出的约束条数上限（防膨胀） |
+
+**LLM 计数口径（铁律 6 的延伸）**：Diagnoser / Refiner 产生的请求写入**独立文件**
+`output/feedback-llm-calls.txt`，**不得混入** `output/llm-calls.txt`。
+否则 k=3 臂会带上 k=0 臂没有的请求，重现阶段 A bug #7（两臂口径不同 → 跨臂比较无意义）。
+两臂比较 LLM 成本时须先剔除反馈调用。
+
+### 3.5 埋点扩展
+
+`StepRecord` 在阶段 A 的 12 个字段基础上新增：
+
+```
+feedback_triggered   boolean   该步骤是否进入过重试分支
+feedback_retries     int       实际重试次数
+feedback_category    string    末次诊断的失败类别（未触发则 null）
+```
+
+另新增两个计数文件（每 rep 一份）：
+
+- `output/feedback-trigger-count.txt` —— 每次进入重试分支追加一行，供"是否生效"判定；
+- `output/feedback-llm-calls.txt` —— 反馈相关的真实 API 请求数。
+
+### 3.6 实验基建（B0 交付，B1—B4 共用）
+
+| 机制 | 设计 | 防范的事故 |
+|---|---|---|
+| **jar 副本冻结** | 批次启动即把 jar 复制到 `<实验根>/frozen-<实验名>.jar`（**每实验一份**，不是每 `--out` 一份），以 `--jar` 指向副本；`MANIFEST` 记 sha256 + `git rev-parse HEAD` | Maven **原地覆盖** `target/magneto-engine-1.0.jar`；B4 开发期重建会让跨夜批次静默换 jar（阶段 A 曾因此杀掉整批重跑） |
+| **续跑校验** | `batch_runner.sh` 重启时比对当前 `target/*.jar` 与 `MANIFEST`，不一致**直接 abort** | 断点续跑绕过冻结 |
+| **跑后即删 + gzip** | `clean_run_dir.sh`：删 `.dummy`（其中 `rt.jar` 占 61 MB/轮）、gzip `run.log`（19 MB → ~1.8 MB） | ~700 轮 × 82 MB = **58 GB > 15 GB 可用** |
+| **gzip 前置条件** | **先**让 `aggregate_projection_results.py` 支持 `run.log.gz`，**再**压缩 | 否则 `run_log.exists()` 为假 → 静默走 jsonl 回退 → `summary.json` 的 `log_gpt_answers` 消失、对旧产物直接丢记录 |
+| **回退硬失败** | jsonl 回退需显式 `--allow-jsonl-fallback` | 同上；把静默降级变成响亮失败 |
+| **硬 timeout** | 每 rep 默认 45 min，超时标 `timeout` 而非挂死 | `maxFuzzTime` 是逐步预算，一个病态对可吃掉 3 夜 |
+| **烧钱闸门** | 每 25 轮写 `experiments/cost-ledger.csv`；余额 <¥3.5 自动暂停 | LLM 余额仅 ¥9.45 |
+| **批跑/开发窗口互斥** | 批次期禁全量 `mvn test`、禁抬 JVM 堆（上限 1500 m） | 2 核 / 3 GB（仅 ~1 GB 可用）下互相拖慢或 OOM，击穿"成功 rep ≥N"指标 |
+
+---
+
+## 4. 阶段划分与验收标准（阶段门禁）
+
+> **门禁规则（沿用阶段 A）**：每阶段完成后产出**验收证据**（产物 + 勾选清单），由朱一丁确认通过后
+> 才能开始下一阶段。任何阶段验收失败，修复后重新验收，**不得带病推进**。
+>
+> **阶段 B 的额外门禁**：B3 的判定规则必须在跑批前预注册并 commit（见 §5），
+> 且 commit 时间须早于首个 rep——否则该阶段验收无效。
+>
+> **窗口互斥**（§3.6）：B1—B3 含长批次，批次运行期间只做写作与轻量分析；
+> B4 的编码与全量测试排在 12/17—12/21 的净窗口。
+
+### B0 治理与埋点硬化（12/7—12/8，~1.5 天）｜对应计划 D0 + D6
+
+**任务：**
+1. 【已完成 12/7】核实埋点完整性：确认 `projection-steps.jsonl` 丢记录是 `5c2c92ac` **修复前**旧产物的属性，当前代码无此缺陷（插桩运行 + `ProjectionStepLogTest` 5/5 绿）；
+2. `aggregate_projection_results.py` 的 jsonl 回退改为默认硬失败，需显式 `--allow-jsonl-fallback`；对 `runs/v3-*` 追加"早于 `5c2c92ac`、jsonl 有损"警示；
+3. `aggregate_projection_results.py` 支持 `run.log.gz`（**必须先于任何压缩**）；
+4. `clean_run_dir.sh`（删 `.dummy` + gzip `run.log`）、`batch_runner.sh`（队列、断点续跑、硬 timeout、`--xmx`、烧钱闸门）、jar 副本冻结与 sha256 校验；
+5. `runs/README.md` 记录 11 月旧产物有损及 12/7 核实结论；
+6. `scripts/validate-katex.js` + `scripts/package.json` 入库（脱离 `/tmp`）。
+
+**验收标准：**
+- [x] 删掉某 rep 的 `run.log` 后聚合**非零退出**并打印"权威源缺失"；加 `--allow-jsonl-fallback` 后正常产出且打印原有 NOTE；对 `runs/v3-*` 执行时额外打出有损警示；*fixture（T2-a/b/c）+ 真实数据双重复验：删 `v3-validator/full/rep1` 的 run.log 后 rc=1 并打印「权威源缺失」；加开关后 NOTE + WARNING，判据为"jsonl 只覆盖 1 条链，而 report.json 记录了 2 条"*
+- [x] 压缩 `run.log` 后重跑聚合，`steps.csv` / `chains.csv` / `summary.json` 三者 **sha256 与压缩前逐一相同**；*fixture 与真实 `v3-validator/full` 全部 5 个 rep 双重复验通过*
+- [x] `clean_run_dir.sh` 使单 rep 从 82 MB → **≤20 MB**；gzip 后 ≤2 MB **或**压缩比 **≥10×**；*真实 `v3-validator/full/rep1`：81M → 1.9M，`run.log` 18M → `run.log.gz` 1.6M（≤2MB 达标，压缩比约 11×，刚过 10× 线——两个判据并存是必要的）*
+- [x] jar 冻结三重验证：①篡改某 rep 的 `jar-sha256.txt` → 聚合非零退出并打印冲突 rep 名；②**批跑进行中 `mvn package` 覆盖 `target/*.jar`，后续 rep 的 sha256 仍与首个相同**；③**`kill` 后续跑，若 `target/*.jar` 已被重建则 abort**；*①T4b-2（点名 rep2、不产出半成品 CSV）+ T4c-18（批级：同一 workdir 出现两种 sha 即 rc=1）②T4c-6 —— 第 1 轮命令自己覆盖源 jar，第 2 轮仍见冻结 sha 与 `frozen.jar` 路径（旧版是队列跑完之后才改写、属恒真断言，评审指出后已改）③T4c-7 + T4c-17（传与不传 `--jar` 两种续跑都 abort）*
+- [x] 断点续跑：6 轮队列在第 3 轮后 `kill`，重启只跑剩余 3 轮、`summary.json` 的 n=6、不产生重复 rep 目录；*T4c-2 用真实 `kill -TERM` 验证：kill 时已完成 3 轮，续跑后 status.tsv 共 6 行、6 个 rep 目录、rep_id 去重后仍为 6*
+- [x] 硬 timeout：人为设 1 s timeout，该 rep 标记为 `timeout` 而非挂死；*T4c-3：`sleep 60` + `--timeout 1` → status=timeout，整体耗时 1 s，未挂死*
+- [x] `--xmx 64m` 触发 OOM 时 `exit-status` 非 0 且队列标记 `oom`，**不静默跳过**；`--xmx` 上限 1500 m；*真实 JVM 实测：`MAGNETO_XMX=16m` 跑 test-tool-demo，`run.log` 首行可见 `-Xmx16m`、日志含 `OutOfMemoryError: GC overhead limit exceeded`、`exit-status=1`；标记逻辑 T4c-5（外层日志）**+ T4c-13/14（生产接线：递归查内层 `exit-status` 与内层 `run.log`）**；上限拒绝 T4c-12（`2g`/`2048m`/`abc` 均 rc≠0 且不执行任何 rep，`1500m` 接受）*
+- [x] 烧钱闸门：把阈值人为调到 ¥99，批跑确实暂停并打印提示；*T4c-8：`--balance-cmd 'echo 1.23' --cost-gate 3.5` → rc≠0、提示含实际余额数字、0/3 轮执行、写出 `cost-ledger.csv`；T4c-9 余额 9.00 时正常跑完 3 轮*
+- [x] `cd scripts && npm i && node validate-katex.js ../../docs/论文章节草稿-约束投影.md` 输出 **0 失败**、退出码 0，**不依赖 `/tmp`**；*T6-4 用验收标准原文命令跑真实草稿 → 0 失败、rc=0；脚本内 `grep /tmp` 无命中；katex 0.16.47 装于 `scripts/node_modules`（已 gitignore），依赖声明在 `scripts/package.json`；`\textsc` 反例 fixture 能被点名报出*
+- [~] `runs/README.md` 落盘；仓库 `git status` 干净、jar 与源码一致；*README 已落盘，并把 `.gitignore` 的 `runs/` 改为 `runs/*` + `!runs/README.md`（原规则下 README 根本无法入库）；jar 与源码一致——`docs/baseline-snapshot/compare.py` 判定 **IDENTICAL TO BASELINE**（4 项全 PASS）。**`git status` 尚未干净：B0 改动未提交，等待授权，见账本 Ruling***
+
+**B0 实测补充（超出清单的连带产出）：**
+
+- 测试骨架 `scripts/tests/`（6 个文件 + `run_all.sh` + 3 个 fixture），**168 项断言全绿**（评审修复前为 116）；每个测试都先看它失败再实现（RED→GREEN），其中 T4c-10 首轮失败暴露的是测试自身的引号转义错误、已修，并补了反向验证（不传 `--xmx` 时该断言命中数为 0）证明非空过。
+- Java 侧回归：`mvn -pl magneto-engine test` → **tests=161, failures=0, errors=0, skipped=0**（按 surefire-reports 的 XML 汇总；此前记的 158 是读漏了模块汇总行），BUILD SUCCESS。B0 未改 Java 代码，此项确认无连带影响。
+- `.gitignore` 的 IntelliJ 段有一条 `*.js`，会把 `scripts/validate-katex.js` 静默排除（阶段 A 曾因同段的 `*.svg` 踩过同类坑）。已加 `!scripts/*.js` 负向规则，并确认 `node_modules/` 仍被排除、`git add --dry-run scripts/` 不含任何 node_modules 文件。
+- `docs/s5-evidence/RESULTS.md` §6.5 追加补记：说明磁盘上 `runs/v3-*` 仍是修复前产物、再分析的四条规则、以及聚合脚本收紧后的新行为。
+- `docs/baseline-snapshot/README.md` 追加说明：用脚本跑 `off` 臂做基线比对时，`key log` 会**恒定**报 1 处 `input args` 差异（脚本多传 `-vul`），这是复现命令与脚本的入参差异而非行为回归——已用 HEAD 版本脚本重跑得到逐字相同的差异证实。B1—B3 会反复用到基线比对，不写清楚会被误判成回归。
+
+**B0 收尾评审的修复（12/8，独立上下文对抗式评审 → 3 Critical + 4 Important + 提级 4 Minor）：**
+
+评审的严重项全部指向同一类失效——**守卫在 fixture 上有效、在生产接线上不可达**。修完后 168 项断言全绿，5 项修复各配一次变异验证（改坏一处即有测试转红）证明非空过。
+
+| 项 | 缺陷 | 修复 |
+|---|---|---|
+| C1 | `status.tsv` 在生产接线下**永远报 ok**：`run_projection_experiment.sh` 把 JVM 退出码写进 `exit-status` 后自己 exit 0，而 `batch_runner.sh` 只看外层 rc、只 grep **外层** `run.log`（JVM 输出在内层）。`oom`/`failed` 两个分支对生产命令不可达，B2/B3「`exit-status=0` 的 rep ≥N」失去信号来源 | 两端都修：脚本在聚合之后按失败 rep 数非零退出；`batch_runner.sh` 递归查内层 `exit-status` 与内层 `run.log(.gz)`。T4c-13/14 + T4d-7 |
+| C2 | `kill -TERM` 最长要等满 `--timeout`（生产 2700 s）才生效——bash 在前台命令期间推迟 trap；且 trap 抢在写 `status.tsv` 之前触发 | 改为后台 + `wait`（`wait` 收到被 trap 的信号立即返回），`exec timeout` 让 `$CHILD` 就是 timeout 的 pid、信号可转发；被中断的那轮**不写** `status.tsv`（写了会被 `is_done` 跳过、白丢一轮机时）。T4c-15 |
+| C3 | 续跑不传 `--jar` 完全绕过冻结与 abort，静默回落到 `mvn package` 刚覆盖的新 jar | MANIFEST 读取移出 `[ -n "$JAR" ]`；不传 `--jar` 时自动沿用 `frozen.jar`，并用 MANIFEST 记下的源路径做重建校验。T4c-16/17 |
+| I1 | 聚合器的 jar 一致性校验结构上不可达：`batch_runner` 从不调它，而脚本以 `--reps 1` 调（自己跟自己比），off 与 full 跨臂永不比较 | `batch_runner.sh` 收尾在整个 workdir 上递归校验所有 `jar-sha256.txt`，不一致即 rc=1。T4c-18 |
+| I2 | 烧钱闸门三条 fail-open 路径：余额命令无输出→放行；输出非数字（`余额: 1.23 元`）→awk 退化成字符串比较、闸门永不触发；余额命令挂死→拖住整批 | 一律 **fail-closed**：只接受 `^[0-9]+(\.[0-9]+)?$`，取不到确定数字就暂停；余额命令加 `timeout`；`--cost-gate` 无 `--balance-cmd` 在解析期就拒绝。T4c-19/20/21 |
+| I3 | `clean_run_dir.sh` 会不可逆毁掉在跑的 rep（gzip 截断正在写的日志：400 行只剩 42 行；删 `.dummy/rt.jar` 打断活 JVM），而 §6 R5 恰恰要求在批次进行中执行它 | 无 `exit-status` 的 rep 一律跳过并点名，`--force` 才强制。T4a-7/8 |
+| I4 | 硬失败的诊断在一条真实分支上说谎（日志存在但无埋点行 → 报「都不存在」）；损坏 `.gz` 吐 traceback；缺 rep 时 rc=0 | 报错按实际情况分「权威源缺失」/「权威源无埋点」；捕获 `OSError/EOFError/zlib.error` 给出可照做的处置；新增 `--allow-partial-reps`，缺 rep 默认非零退出。T2-g/h/i |
+| 提级 | 聚合器为治句柄泄漏改成 `list(reader)` 全量进内存：真实 18.4 MB 日志峰值 RSS **63 MB**，而 D4 的 600 s 日志更大、本机仅约 1 GB 可用 | 改回单遍流式扫描（埋点提取与 `log_gpt_answers` 计数共用一遍），同一真实日志峰值 RSS **17.2 MB**；口径不变由 T2-j + 真实 5 rep 的 sha256 逐一相同守住 |
+| 提级 | `--timeout abc` 不在解析期拦下，700 轮会在一两秒内全被标 `failed` 而无提示；`--xmx 0001500m` 走 bash 八进制当 832 MB | 数值参数一律解析期校验 + `10#` 强制十进制。T4c-22 |
+| 提级 | `rep_id` 无路径约束，`../evil` 会在 workdir 外建目录。**B1/B2 的队列正由多级客户端路径生成**（`ninja/ninja-core`），不是理论风险 | 拒绝空、以 `-` 开头、含 `/` 或含 `..` 的 `rep_id`；并在脚本头部写明命令字段不转义、生成方须自行校验路径字符集。T4c-23 |
+| 提级 | 文档数字不实：`runs/README.md` 与 RESULTS §6.5 称三批「产出于 04:00—04:05、早约 48 分钟」，实测为 03:54—04:30、分别早 36/28/19 分钟 | 改为逐批实测区间并加表；结论（三批全部早于修复）不变，但不依赖余量大小——commit 时间就是代码生效时间 |
+
+延后的 Minor（不影响 B1—B5 的正确性）：`validate-katex.js` 的死分支与 `lineOf` 的 O(n)；`clean_run_dir.sh` 的 `-print0` 无变异覆盖（真实行为已验证正确）；外层 `run.log` 重跑被覆盖；`cost-ledger.csv` 的 `reps_done` 续跑后从 0 重计。
+
+### B1 数据集 V1（12/9—12/11，~3 天，含 20 h 批次）｜对应计划 D1
+
+**任务：**
+1. `scripts/build_dataset_v1.py`：递归 glob 三方 `result.json` → **按各自布局方向归一化** → 求交集（须 = 84，脚本打印自证）→ 从 `metainfo.json` 补字段 → 落 19 列 CSV；
+2. `scripts/chain_signature.py`：从 `puring-method-call-chain.json` 提取每条链的方法签名序列并哈希；
+3. 合并批跑：84 对 × 3 次 `--skip-fuzz`（**一批数据同时喂 `build_status` 与 `chain_stability`**，分开跑要多耗 6.7 h）；
+4. `scripts/validate_dataset.py` + `dataset/README.md`（含三方口径披露表原文）。
+
+**验收标准：**
+- [ ] `dataset_v1.csv` = 表头 + **84 行 × 19 列**；`client_repo`/`client_module`/`vuln_id`/`upstream_ga`/`ours_result`/`vesta_result`/`mimicry_result` 七列**零空值**；`validate_dataset.py` 退出码 0
+- [ ] 构建脚本打印的三方交集 = **84**
+- [ ] `build_status` 84 行全部 ∈ {`ok`,`failed`,`oom`,`timeout`,`skipped`}；**`ok` ≥ 42**（不足触发 §6 R1）；每个非 `ok` 附一行失败原因
+- [ ] `chain_stability` 全部 ∈ {`stable`,`unstable`}，判据为**链签名集合相等**；`dataset/chain_signatures.json` 落盘原始 3 次签名
+- [ ] `chain_signature.py` 有效性验证：同一 rep 两次运行输出**相同**签名；对 `runs/v3-qlexpress` 的 3 个 rep 输出**不同**签名（该工程已知不稳定，正好当反例）
+- [ ] 从空目录重跑 `build_dataset_v1.py`，产出与已提交版本 **`diff` 为空**
+- [ ] `dataset/README.md` 含三方口径表：本系统/Magneto = 本文实测；Mimicry、Vesta = **仓库录制结果，本文未独立复现**
+- [ ] 合并批跑在 **≤24 h** 内完成
+
+### B2 广度筛实验（12/12—12/13，108 轮 @60 s，~13 h 批次）｜对应计划 D2
+
+**任务：**
+1. `dataset/screen18.txt`：从 `ok` ∩ `stable` 中选 18 对，满足多样性配额；
+2. `experiments/dec-screen.json`：108 个 rep 的完整参数矩阵，**`fuzz_time` 字段显式为 `60000`**；
+3. 批跑 off / full 两臂 × 3 轮；
+4. 聚合 + 三判据筛选 → `dataset/deep5.txt` + `dataset/excluded.md`。
+
+**验收标准：**
+- [ ] `screen18.txt` 18 行全部 `build_status=ok` 且 `chain_stability=stable`；覆盖 **≥8 个不同 `vuln_id`**、**≥3 个不同 `upstream_ga`**、**≥3 种不同 `expected_throwable`**（含 ≥1 个 `None`）、**≥12 个不同 `client_repo`**
+- [ ] 矩阵中 108 个 rep 的 `fuzz_time` 全部为 `60000`，**无一继承脚本默认 20000**
+- [ ] **`exit-status=0` 的 rep ≥103**（失败/缺失 ≤5；>5 触发 §6 R2）；每个成功 rep 有 `output/report.json` 与 `output/llm-calls.txt`
+- [ ] 全批 `run.log` 中 `WARNING: --fuzz-time` 出现次数 = **0**
+- [ ] 全批 jar sha256 一致（B0 校验通过）
+- [ ] 筛出 `deep5.txt` **恰 5 对**，三判据同时满足：①`off` 臂 3 轮中 ≥2 轮 `totalSuccessStep>0` ②断点率 <90% ③**两臂链签名集合相同**
+- [ ] `dataset/excluded.md` 列出被排除的对与**逐条排除理由**（供 B3 披露选择偏倚）
+- [ ] `experiments/cost-ledger.csv` 有记录且未触发暂停
+
+### B3 深度消融 + 生产预算对照（12/14—12/16，300 + 12 轮，~41 h 批次）｜对应计划 D3 + D4
+
+**任务：**
+1. **先写并 commit `experiments/dec-deep/PREREG.md`**（§5 全文 + `fuzz_time=60000` 明示）；
+2. 批跑 D3：5 对 × 3 臂（`off` / `full` / `full-noinject`）× 20 轮 @60 s；
+3. 批跑 D4：3 对 × 2 臂 × 2 轮 @`--fuzz-time 600000`、`--chains 1`、硬 timeout 45 min；
+4. `scripts/cmh_analysis.py`：按 (案例, 链签名) 分层做 Cochran–Mantel–Haenszel 检验 + 层加权风险差 RD + 95% CI；
+5. 回填 `../docs/论文章节草稿-约束投影.md` §6，并新增选择偏倚段落。
+
+**验收标准：**
+- [ ] `PREREG.md` 已 commit，且 `git log -1 --format=%ct -- experiments/dec-deep/PREREG.md`（**必须带 `-- <文件>`**，否则取到 HEAD 时间、任何后续提交都会让校验空洞通过）早于首个 rep 内 `application.properties` 的 mtime（**不用 rep 目录 mtime**——脚本 `rm -rf` 后重建，不可靠）
+- [ ] `PREREG.md` 含 §5 全部要素：观测单元、分层变量、主要分析、效应量、案例级一致性的**描述性**定位、四类判定标签与达标定义
+- [ ] D3：**`exit-status=0` 的 rep ≥290/300**；每臂每对 **n ≥ 18**；缺轮处置按 §5.3 执行（某臂某对 n<18 则整体剔除，**不得用不等样本量硬凑**）
+- [ ] D3：全批 `WARNING: --fuzz-time` = 0；jar sha256 一致；磁盘峰值 <9 GB
+- [ ] D4：12 rep 全部 `exit-status=0` 或显式 `timeout`；无任何 rep 挂死
+- [ ] `experiments/dec-deep/RESULTS.md` 含 **CMH p 值**、**层加权 RD + 95% CI**、案例级方向一致性表（标注为描述性检查）；结论落在 §5.2 **四类互斥标签**之一，措辞与 PREREG 一致、**无事后改判据**
+- [ ] `experiments/dec-budget/RESULTS.md` 四项指标（`totalTime` / `analysisTime` / `fuzzTime` / LLM 请求数）各含**均值 ± 标准差**，`analysisTime` **单列**；判定句形如"`totalTime` 的 off−full 差值 95% CI 为 [a,b]，下界 >0 / 跨越 0"；**明示 n=12 不具假设检验功效，仅方向性检查**
+- [ ] 论文草稿 §6 已用 D3 数据替换 11 月 n=5 结果；**§6.6 新增选择偏倚段落**（稳定性排除导致样本偏向小、稳、低断点率工程）；`node scripts/validate-katex.js ../../docs/论文章节草稿-约束投影.md` **0 失败**；无遗留占位符
+
+### B4 反馈闭环最小版（12/17—12/22，净开发窗口 + 3.5 h 批次）｜对应计划 D5
+
+**任务：**
+1. prompt 落盘能力 + `output/feedback-llm-calls.txt` 独立计数（**先做**，它是 D5-d 验收的前提）；
+2. `com.magneto.feedback` 包：`FailureCategory` / `FailureDiagnosis` / `FailureDiagnoser` / `ConstraintRefiner` / `ExperienceRecord` / `ExperienceStore`；
+3. `StepFuzzRunner` L208—215 重试循环之后接入定长重试；`StepRecord` 扩 3 个 `feedback_*` 字段；
+4. `config.feedback-*` 四个开关（**`feedback-max-retries` 默认 0**）；
+5. 触发计数埋点 + 故障注入验证；
+6. 闭环开/关消融：≥3 案例 × 2 臂（k=0 / k=3）× ≥5 轮 @60 s。
+
+**验收标准：**
+- [ ] `FailureDiagnoser`：≥5 个类别枚举齐全；**≥12 个单测**，每类 ≥1 例
+- [ ] `ConstraintRefiner`：**只增不剪**——代码中不得出现支持度/剪枝字段；单次输出 **≤5 条**；**≥8 个单测**
+- [ ] `ExperienceStore`：JSONL 落盘 + 按"类别 + 分数区间"检索 Top-k（默认 3）；**≥8 个单测**，含"空库返回空列表且不抛异常"
+- [ ] 重试路径**复用 `validateInvokeResult`（L815）**，未新造成功判据（代码审查 + 单测断言）
+- [ ] `feedback-max-retries=0` 时，**`full` 臂**断点步骤的 prompt 集合与 `f18be25f` 快照 **diff 为空**（⚠️ 不得测 `off` 臂——`off` 根本不进投影/反馈路径，测它恒真、毫无意义）
+- [ ] **≥6 个单测** + **2 次故意变异**均被捕获（变异测试比"测试全绿"可靠，阶段 A 9 次变异有 2 次首轮未捕获、各暴露一个真实缺口）
+- [ ] 触发计数：人为构造必然失败的断点步骤，`feedback-trigger-count.txt` 计数 **≥1**
+- [ ] 独立计数：一次 k=3 运行后 `llm-calls.txt` 与 `feedback-llm-calls.txt` 都存在且后者 >0；两者**无重复计数**
+- [ ] 消融：配对成功率**不劣化（全 PASS）**；报告①触发次数②"从失败到成功"翻转次数③剔除反馈调用后的两臂 LLM 对比
+- [ ] **措辞约束**：触发=0 → 只能写"**机制未生效**"；翻转=0 且触发>0 → 才可写"阴性"
+- [ ] 新增单测合计 **≥34 个**，`mvn -pl magneto-engine test` 全量绿（在净窗口内跑）
+
+### B5 中期材料与收尾（12/23—12/31）｜对应计划 D7 + D8 + D9
+
+**任务：**
+1. 12/23—12/25 **受保护时间块**（中期检查硬日期，保守假设 12/25）：进度报告 + demo 素材；PPT 由朱一丁本人完成；
+2. D8 相关工作第 2 章（可在 B1—B3 批次窗口期间并行推进，纯写作不需算力）；
+3. 12/26—12/31：补跑异常轮次、第 2 章定稿、P2 逐项自查、1 月计划草案。
+
+**验收标准：**
+- [ ] `../dec26/中期进度报告.md`：对照 P1（5 项）+ P2（4 项）**逐项**标注 完成/部分/未做，每项附证据路径；未做项写明原因 + 1 月安排；含三项基线调整说明与评审修订摘要
+- [ ] `scripts/demo_midterm.sh`：一条命令复现 validator 案例 off vs full 对照，**≤5 min 跑完**，附预期输出片段
+- [ ] `docs/论文第2章-相关工作.md`：2.1—2.3 节 ≥2000 字、引用 ≥12 篇；全章 **≥3000 字（底线）/ ≥4000 字（达成）**；**2.2 节含三方数据集口径差异说明**；2.6 小结列出**三个 gap** 并与三个创新点一一对应；KaTeX 校验 0 失败
+- [ ] `../dec26/P2验收自查.md`：P2 四项逐条 达成/部分/未达成 + 证据路径 + 与调整后口径的差异说明
+- [ ] `../dec26/1月任务清单草稿.md`：含 §1 非目标全部顺延项，每项标预估工作量与依赖
+- [ ] 全月总账：LLM 花费 ≤¥6（含反馈调用）、磁盘峰值 <9 GB、无 stale jar 批次、无 `--fuzz-time` 告警批次
+
+---
+
+## 5. 统计判定规则（B3 跑批前预注册并 commit）
+
+**本节存在理由**：11 月的注入消融得到 p≈0.55，事后无法区分"效应真的不存在"与"样本量不够"，
+也无法区分"效应不存在"与"预算太低以致测量本身是噪声"。预注册把判据固定在看见数据之前。
+
+### 5.1 分析单元与分层（**不使用配对检验**）
+
+**关键事实**：`util/RandomUtil.java:21` 是 `new SourceOfRandomness(new Random())`，
+`util/generator/InputGenerator.java:14` 同样，**全仓无 RNG 播种**
+（grep 到的 `FuzzResult.setSeed(Seed)` 是普通 setter，与 RNG 无关）。
+因此 `full` 臂的 rep *i* 与 `full-noinject` 臂的 rep *i* 是**两次独立运行**，
+按 rep 序号"配对"是**伪配对**——11 月的"同轮次同链位配对 + Fisher/McNemar"因此站不住。
+
+| 要素 | 规定 |
+|---|---|
+| **观测单元** | 单个 rep 在单个 (案例, 链签名) 上的 `success_step`，二值化为"该链是否走通到既定深度" |
+| **分层变量** | **(案例, 链签名)**。链签名 = 方法签名序列哈希（§3.1），**不是 `chain_index`** |
+| **主要分析** | **Cochran–Mantel–Haenszel 检验**，跨层合并两臂的独立样本比较 |
+| **效应量** | 层加权风险差 RD + **95% CI** |
+| **案例级一致性** | 5 个案例各自方向，**仅作描述性一致性检查，明确不作为假设检验** |
+| **预算** | `fuzz_time = 60000` 固定，写入 PREREG 与矩阵文件 |
+
+> **为什么案例级不能当检验用**：n=5 时双侧置换检验的最小可达 p 值 = 2/2⁵ = **0.0625 > 0.05**，
+> 即无论数据多干净都永远无法显著。若把它设为"与主检验冲突时以保守者为准"，
+> 等于规定任何正向结论都不可达。故降级为描述性报告，不参与判定。
+
+### 5.2 判定标签（四类，互斥且穷尽）
+
+| 标签 | 条件 | 达标 |
+|---|---|---|
+| **显著正向** | CMH p<0.05 **且** 层加权 RD>0 **且** ≥4/5 案例方向一致 | ✅ |
+| **显著负向** | CMH p<0.05 **且** 层加权 RD<0 | ✅（**须报告为"注入有害"并触发回滚讨论**） |
+| **无显著效应** | CMH p≥0.05 **且** RD 的 95% CI 宽度 <0.15（区间足够窄，可排除有实际意义的效应） | ✅（**确定的阴性**） |
+| **证据不足** | CMH p≥0.05 **且** 95% CI 宽到同时包含有实际意义的正负效应 | ❌ 须说明是样本量还是效应量问题 |
+
+**达标定义**：前三类任一即 B3 达标；**只有"证据不足"算未达标**。
+阴性结果如实报告、不包装——11 月已这样做过一次（"有正向迹象、证据不足"），
+答辩时这个诚实记录比一个包装出来的显著性更站得住。
+
+### 5.3 缺轮处置
+
+某 (案例, 臂) 的有效 rep **n<18** → 该 (案例, 臂) **整体剔除**并在 `RESULTS.md` 记录剔除原因，
+**不得用不等样本量硬凑**。剔除后若某案例只剩单臂，该案例退出分层，案例级一致性表相应改为 x/4。
+
+### 5.4 为什么统一 60 s 而不是沿用 11 月的 20—40 s
+
+`scripts/run_projection_experiment.sh` L90—91 自带告警：
+"短预算下断点步骤的成败接近抛硬币，成功率差异不具判别力"。
+11 月的 p≈0.55 有两种解释：注入真的无效，**或预算太低导致每步成败本身是噪声**。
+在同一个被工具自己判定为无判别力的预算上把轮数从 5 加到 20，只能缩小噪声的置信区间，
+消不掉"测量本身在测噪声"这个质疑。**60 s 是脚本告警阈值，也是本月机时能负担的上限**
+（120 s 会让 D3 从 35 h 涨到 ~70 h，超出窗口）。
+
+---
+
+## 6. 风险与降级路径
+
+| 风险 | 触发信号 | 降级 |
+|---|---|---|
+| **R1 构建通过率过低**（最大风险：11 月只跑通 3 个客户端） | B1 完成时 `ok`<42 | 广度筛降到"全部 `ok`∩`stable`"；深度消融从 5 对降到 3 对，**轮数保持 20 不减**（轮数决定统计功效、对数决定外推性，先保功效）；中期报告明示样本量 |
+| **R2 3 GB 内存导致 OOM** | B1 出现 `oom` | 该对记 `build_status=oom` 排除；其余用 `--xmx 1500m` 重试一次（**不得用 2 g**，实测仅 ~1 GB 可用）；OOM 清单进论文局限性 |
+| **R3 机时超预算**（单轮均值仅基于 1 个探针案例） | B1 后再校准实测 >8 min/轮；或 B2 实际耗时 >18 h | 按序削减：**D4 整项顺延（省 6 h）→ `chain_stability` 降到 2 次重复（省 6.7 h）→ D3 降到 4 对（省 7 h）→ 最后才砍 D3 轮数且不低于 15 轮/臂** |
+| **R4 LLM 余额耗尽** | `cost-ledger.csv` 余额 <¥3.5 | 闸门自动暂停；优先保 D3（统计功效核心），D4/B4 消融顺延 1 月 |
+| **R5 磁盘满** | 峰值 >9 GB | 立即对已完成批次执行 `clean_run_dir.sh`；删 11 月 `runs/`（2.2 GB，结论性数据已进版本控制）；>12 GB 暂停批跑 |
+| **R6 B4 开发延期** | 12/20 未通过 prompt diff 复验 | B4 消融顺延 1 月，**Diagnoser/Refiner/Store + 独立计数仍作为 P2-2.1 的部分交付**；12/21—12/22 转给 B3 回填与全量复核 |
+| **R7 注入消融得到"无显著效应"** | B3 判定为 §5.2 第三类 | **仍算达标**。论文写法："在 n=300 轮、60 s 预算、CMH 分层检验下未检出效应，RD 95% CI 为 [a,b]，据此判断该机制边际贡献有限"。须与"证据不足"（第四类，未达标）严格区分 |
+| **R8 中期检查日期与假设（12/25）不符** | 通知下发 | 平移 B5 的三天受保护块；若早于 12/23，进度报告提前到 12/21 与 B3 回填并行 |
+| **R9 相关工作写不完** | 12/28 仍 <2000 字 | 降为"详细提纲 + 2.2/2.3 两节成文"，其余并入 1 月初稿冲刺 |
+| **R10 `stable` 子集不足**（真正约束不是 `ok`，而是 `ok`∩`stable`） | B1 后 `stable`<18，或 B2 筛出 <5 对 | 分级降级：①放宽为"3 次中 ≥2 次链签名集合相同"并**记录放宽**；②仍不足则 D3 案例数降到实际可得、**轮数保持 20**；③在 B3 回填与中期报告明示"稳定性排除导致样本偏向小、稳、低断点率工程"。**不得为凑数把 `unstable` 的对混入 D3** |
+| **R11 批次期开发抢资源** | 批次期间跑了全量 `mvn test` 或抬了堆 | 立即停止开发动作，让批次跑完；受影响的 rep 标记后重跑，**不得混入统计** |
+
+---
+
+## 7. 交付物清单（阶段 B 汇总）
+
+1. **数据集**：`dataset/dataset_v1.csv`（84 行 × 19 列）、`dataset/chain_signatures.json`、`dataset/screen18.txt`、`dataset/deep5.txt`、`dataset/excluded.md`、`dataset/README.md`（含三方口径披露）；
+2. **脚本**：`scripts/build_dataset_v1.py`、`scripts/validate_dataset.py`、`scripts/chain_signature.py`、`scripts/clean_run_dir.sh`、`scripts/batch_runner.sh`、`scripts/cmh_analysis.py`、`scripts/demo_midterm.sh`、`scripts/validate-katex.js` + `scripts/package.json`；改造 `aggregate_projection_results.py`（gzip 支持 + 回退硬失败）；
+3. **实验产物**：`experiments/dec-screen/`、`experiments/dec-deep/`（含 **PREREG.md** + RESULTS.md）、`experiments/dec-budget/`、`experiments/dec-feedback/`、`experiments/cost-ledger.csv`；
+4. **代码**：`com.magneto.feedback` 新包（6 个类）+ `StepFuzzRunner` 定长重试接入 + `StepRecord` 3 个新字段 + `ConfigProperty` 4 个新开关 + 独立 LLM 计数与触发计数；**≥34 个新单测**；
+5. **文档**：`runs/README.md`（旧产物有损警示）、`../dec26/中期进度报告.md`、`../dec26/P2验收自查.md`、`../dec26/1月任务清单草稿.md`、`docs/论文第2章-相关工作.md`、`../docs/论文章节草稿-约束投影.md` §6 回填（含选择偏倚段落）；
+6. **阶段 B 总结**：`docs/stage-B-summary.md`（进周报，作为 12/31 汇报与中期检查的达成证据），须包含**如实记录的阴性/不确定结果**与**未达成项**。

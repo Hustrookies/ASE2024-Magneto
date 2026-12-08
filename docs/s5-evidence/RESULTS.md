@@ -195,6 +195,22 @@ validator 三臂 fuzz 耗时几乎相同（52969 / 53369 / 50596 ms），而其�
 > 教训：`success_step`、LLM 请求数、fuzz 耗时来自 report.json 与 llm-calls.txt，
 > 未受该缺陷影响；受影响的只有 jsonl 派生的跳过／升级计数。
 
+**补记（2026-12-08，阶段 B / B0）**：缺陷本身确认已修，但**磁盘上留存的
+`runs/v3-*` 三个批次仍是修复前的产物**（产出 03:54—04:30，修复 commit `5c2c92ac`
+提交于 04:49:47，三批分别早约 36 / 28 / 19 分钟），其 jsonl 至今只含最后一条链。
+5 个 rep 实测形态一致，缺的都是 `chain-0/step1`、kind = `PASSTHROUGH`。
+再分析这批数据必须遵守的规则、以及 12/7 对当前代码的复核证据，见
+[runs/README.md](../../runs/README.md)。
+
+同时收紧了聚合脚本，使这类静默降级不再可能发生：
+
+- `aggregate_projection_results.py` 透明支持 `clean_run_dir.sh` 产出的 `run.log.gz`，
+  压缩前后 `steps.csv`/`chains.csv`/`summary.json` 的 sha256 逐一相同（已在 5 个真实 rep 上验证）；
+- `run.log` 与 `run.log.gz` 双缺时**默认非零退出**，不再静默回退到可能残缺的 jsonl；
+  确需兜底须显式 `--allow-jsonl-fallback`，此时对有损产物打印 WARNING
+  （判据为 mtime 与"jsonl 覆盖链数 < report.json 链数"两条取并集——
+  仅靠 mtime 不够，`cp`/`rsync`/`git checkout` 都会把它刷新）。
+
 ---
 
 ## 7. 阶段 B 的直接输入
