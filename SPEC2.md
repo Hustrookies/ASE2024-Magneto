@@ -236,7 +236,7 @@ feedback_category    string    末次诊断的失败类别（未触发则 null�
 - [x] `--xmx 64m` 触发 OOM 时 `exit-status` 非 0 且队列标记 `oom`，**不静默跳过**；`--xmx` 上限 1500 m；*真实 JVM 实测：`MAGNETO_XMX=16m` 跑 test-tool-demo，`run.log` 首行可见 `-Xmx16m`、日志含 `OutOfMemoryError: GC overhead limit exceeded`、`exit-status=1`；标记逻辑 T4c-5（外层日志）**+ T4c-13/14（生产接线：递归查内层 `exit-status` 与内层 `run.log`）**；上限拒绝 T4c-12（`2g`/`2048m`/`abc` 均 rc≠0 且不执行任何 rep，`1500m` 接受）*
 - [x] 烧钱闸门：把阈值人为调到 ¥99，批跑确实暂停并打印提示；*T4c-8：`--balance-cmd 'echo 1.23' --cost-gate 3.5` → rc≠0、提示含实际余额数字、0/3 轮执行、写出 `cost-ledger.csv`；T4c-9 余额 9.00 时正常跑完 3 轮*
 - [x] `cd scripts && npm i && node validate-katex.js ../../docs/论文章节草稿-约束投影.md` 输出 **0 失败**、退出码 0，**不依赖 `/tmp`**；*T6-4 用验收标准原文命令跑真实草稿 → 0 失败、rc=0；脚本内 `grep /tmp` 无命中；katex 0.16.47 装于 `scripts/node_modules`（已 gitignore），依赖声明在 `scripts/package.json`；`\textsc` 反例 fixture 能被点名报出*
-- [~] `runs/README.md` 落盘；仓库 `git status` 干净、jar 与源码一致；*README 已落盘，并把 `.gitignore` 的 `runs/` 改为 `runs/*` + `!runs/README.md`（原规则下 README 根本无法入库）；jar 与源码一致——`docs/baseline-snapshot/compare.py` 判定 **IDENTICAL TO BASELINE**（4 项全 PASS）。**`git status` 尚未干净：B0 改动未提交，等待授权，见账本 Ruling***
+- [x] `runs/README.md` 落盘；仓库 `git status` 干净、jar 与源码一致；*README 已落盘，并把 `.gitignore` 的 `runs/` 改为 `runs/*` + `!runs/README.md`（原规则下 README 根本无法入库）；jar 与源码一致——`docs/baseline-snapshot/compare.py` 判定 **IDENTICAL TO BASELINE**（4 项全 PASS）。**`git status` 已干净**：B0（含收尾评审的修复）提交为 `47365383`，B1 工具链提交为 `d2da05f7`*
 
 **B0 实测补充（超出清单的连带产出）：**
 
