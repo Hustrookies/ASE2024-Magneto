@@ -182,6 +182,39 @@ case "$(field "$WORK/o1.csv" p1 notes)" in
   *)              ok "全 ok 的 pair 没有 fail_reason" ;;
 esac
 
+echo "== T-BF-12: 就地重跑（--out 与 --dataset 同一路径）必须幂等 =="
+# 回填是往 notes 里追加的；不剥掉上一次留下的键，每跑一次就多一份 rep_outcomes=/fail_reason=，
+# 而 dataset/README.md 的复现命令用的正是就地覆盖。
+mk_csv "$WORK/d12.csv" p12
+W="$WORK/w12"; mkdir -p "$W"; : > "$W/status.tsv"
+mk_rep "$W" p12 1 ok a; mk_rep "$W" p12 2 ok a; mk_rep "$W" p12 3 ok a
+python3 "$BF" --dataset "$WORK/d12.csv" --batch "$W" --out "$WORK/d12.csv" >/dev/null 2>&1
+N1=$(field "$WORK/d12.csv" p12 notes)
+python3 "$BF" --dataset "$WORK/d12.csv" --batch "$W" --out "$WORK/d12.csv" >/dev/null 2>&1
+python3 "$BF" --dataset "$WORK/d12.csv" --batch "$W" --out "$WORK/d12.csv" >/dev/null 2>&1
+N3=$(field "$WORK/d12.csv" p12 notes)
+check "连跑三次后 notes 完全相同" "$N3" "$N1"
+check "rep_outcomes 只出现一次" "$(printf '%s' "$N3" | grep -o 'rep_outcomes=' | wc -l)" "1"
+
+echo "== T-BF-13: build_dataset 写下的原始披露必须保留 =="
+python3 - "$WORK/d12.csv" <<'PY'
+import csv, sys
+p = sys.argv[1]
+rows = list(csv.DictReader(open(p)))
+cols = list(rows[0].keys())
+for r in rows:
+    r["notes"] = "testcase_count=2; testcase_rule=sorted-by-(className,methodName)[0]"
+with open(p, "w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=cols); w.writeheader(); w.writerows(rows)
+PY
+python3 "$BF" --dataset "$WORK/d12.csv" --batch "$W" --out "$WORK/d12.csv" >/dev/null 2>&1
+N=$(field "$WORK/d12.csv" p12 notes)
+case "$N" in
+  testcase_count=2*rep_outcomes=ok:3*) ok "原始披露保留，回填键追加在后（$N）" ;;
+  *) bad "原始披露保留，回填键追加在后（实得 $N）" ;;
+esac
+check "剥掉回填键后原始两项都还在" "$(printf '%s' "$N" | grep -o 'testcase_rule=' | wc -l)" "1"
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]

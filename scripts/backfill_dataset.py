@@ -54,6 +54,19 @@ ERROR_PRIORITY = (
 
 REASON_LIMIT = 180
 
+# 回填往 notes 里追加的键。就地重跑（--out 与 --dataset 同一路径）时必须先把上一次
+# 留下的这些键剥掉，否则每跑一次就多一份 rep_outcomes=/fail_reason=，notes 越来越长
+# 且无法判断哪一份才是当前批次的结果。
+BACKFILL_NOTE_KEYS = ("rep_outcomes=", "chain_sigs_valid=", "chain_stability_undetermined",
+                      "fail_reason=", "chains=0")
+
+
+def strip_backfill_notes(notes):
+    """去掉上一次回填留下的键，只保留 build_dataset_v1.py 写下的原始披露。"""
+    kept = [tok.strip() for tok in (notes or "").split(";")
+            if tok.strip() and not tok.strip().startswith(BACKFILL_NOTE_KEYS)]
+    return "; ".join(kept)
+
 
 class BackfillError(Exception):
     """输入不可用（数据集或批跑目录缺失、CSV 缺列）。"""
@@ -192,7 +205,7 @@ def backfill(rows, batch):
         if chain_counts and max(chain_counts) == 0:
             extra.append("chains=0")
 
-        existing = (row.get("notes") or "").strip()
+        existing = strip_backfill_notes(row.get("notes"))
         row["build_status"] = build
         row["chain_stability"] = stability
         row["notes"] = "; ".join(([existing] if existing else []) + extra)
