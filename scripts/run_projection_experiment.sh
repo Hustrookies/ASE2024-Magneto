@@ -4,9 +4,14 @@
 # 用法：
 #   scripts/run_projection_experiment.sh \
 #       --project <客户端工程路径> --cve <CVE 名> --mode <off|classify|full> \
-#       --out <输出根目录> [--reps N] [--fuzz-time MS] [--chains N] [--retry N]
+#       --out <输出根目录> [--reps N] [--first-rep N] [--fuzz-time MS] [--chains N] [--retry N]
 #       [--skip-fuzz] [--jar <jar 路径>] [--groundtruth <路径>]
 #       [--no-inject-constraints] [--tag <子目录名>]
+#
+# --first-rep              本轮从第几号 rep 开始写，默认 1。配合 --reps 1 使用，
+#                          使「一次调用 = 一个 rep」，从而让 batch_runner 能在 rep 粒度上
+#                          续跑一个十几小时的批次；产物仍落在聚合器要求的
+#                          <out>/<mode>/rep<N> 同级布局里。
 #
 # --tag                    结果子目录名，默认取 --mode。消融实验用它区分同一模式的多个臂。
 #
@@ -32,6 +37,7 @@ CVE=""
 MODE=""
 OUT=""
 REPS=1
+FIRST_REP=1
 FUZZ_TIME=20000
 CHAINS=2
 RETRY=1
@@ -51,6 +57,7 @@ while [[ $# -gt 0 ]]; do
     --mode)        MODE="$2"; shift 2 ;;
     --out)         OUT="$2"; shift 2 ;;
     --reps)        REPS="$2"; shift 2 ;;
+    --first-rep)   FIRST_REP="$2"; shift 2 ;;
     --fuzz-time)   FUZZ_TIME="$2"; shift 2 ;;
     --chains)      CHAINS="$2"; shift 2 ;;
     --retry)       RETRY="$2"; shift 2 ;;
@@ -59,7 +66,8 @@ while [[ $# -gt 0 ]]; do
     --groundtruth) GROUNDTRUTH="$2"; shift 2 ;;
     --no-inject-constraints) INJECT=0; shift ;;
     --tag)         TAG="$2"; shift 2 ;;
-    -h|--help)     sed -n '2,20p' "$0"; exit 0 ;;
+    # 打印头部注释块本身，不写死行号——写死的范围会随注释增删静默截断
+    -h|--help)     awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -70,6 +78,19 @@ for required in PROJECT CVE MODE OUT; do
     exit 2
   fi
 done
+
+# 轮次参数必须在解析期校验。不校验的话 --reps abc 在 bash 算术里求值为 0、一轮都不跑，
+# 脚本却照常走到聚合并"成功"退出；--first-rep 0002 更会被当成八进制的 2（此处恰好同值，
+# 但 0010 就成了 8），于是产物落进谁都没预期的 rep 目录，而聚合器按 rep1..repN 找。
+for pair in "--reps:$REPS" "--first-rep:$FIRST_REP"; do
+  name="${pair%%:*}"; val="${pair#*:}"
+  case "$val" in
+    ''|*[!0-9]*) echo "$name 需为非负整数，收到: '$val'" >&2; exit 2 ;;
+  esac
+done
+REPS=$((10#$REPS)); FIRST_REP=$((10#$FIRST_REP))
+[[ $REPS -ge 1 ]]      || { echo "--reps 需 ≥1，收到: $REPS" >&2; exit 2; }
+[[ $FIRST_REP -ge 1 ]] || { echo "--first-rep 需 ≥1（rep 目录从 rep1 起编号），收到: $FIRST_REP" >&2; exit 2; }
 
 case "$MODE" in
   off|classify|full) ;;
@@ -112,7 +133,8 @@ GIT_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 
 FAILED_REPS=()
 
-for ((rep = 1; rep <= REPS; rep++)); do
+LAST_REP=$((FIRST_REP + REPS - 1))
+for ((rep = FIRST_REP; rep <= LAST_REP; rep++)); do
   RUN_DIR="$MODE_DIR/rep$rep"
   rm -rf "$RUN_DIR"
   mkdir -p "$RUN_DIR"
@@ -158,8 +180,14 @@ for ((rep = 1; rep <= REPS; rep++)); do
 done
 
 # 聚合照跑：失败轮次的 summary.json 正是诊断输入，不该因为有一轮崩了就什么都不产出。
+# 聚合的是 rep1..rep$LAST_REP 这一整个区间，不是本次调用的那几轮：分轮调用时
+# 若仍按 --reps 1 去读 rep1，三次调用会各自把 rep1 当成全部数据，summary.json
+# 永远 n=1 —— 而 B3 的 CMH 检验直接吃这个 n，等于用 1/3 的样本量算统计功效。
+# --allow-partial-reps 是必要的（前几轮可能还没跑），但 summary.json 里的
+# reps_requested / reps_completed 如实记录了区间与实到数，
+# 批次收尾的严格聚合（不带该开关）会把"没跑满"抓出来。
 python3 "$REPO_ROOT/scripts/aggregate_projection_results.py" \
-  --mode-dir "$MODE_DIR" --mode "$MODE" --reps "$REPS"
+  --mode-dir "$MODE_DIR" --mode "$MODE" --reps "$LAST_REP" --allow-partial-reps
 
 echo "[$MODE] done -> $MODE_DIR/steps.csv , $MODE_DIR/summary.json"
 

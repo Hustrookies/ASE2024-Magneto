@@ -55,6 +55,20 @@ def check_safe_segments(relative_path, what, pair_id, problems):
     return True
 
 
+def groundtruth_root(repo_root, gt_rel):
+    """把数据集里的 groundtruth_path 换成工具 --groundtruth 该要的**根目录**。
+
+    数据集那一列记的是漏洞子目录（Magneto/groundtruth/CVE-2021-27568），用于溯源；
+    而 TestCaseService.getAllDataDir() 列的是 ground-truth-path 的**直接子目录**，
+    再逐个读其中的 metainfo.json。传成子目录会让它去 <vuln>/src 里找 metainfo.json，
+    然后抛 "Metainfo file is not exist: .../Magneto/groundtruth/<vuln>/src"。
+    12/8 的试点批跑 4 轮全废在这上面，故这份推导只有一处实现、由两个生成器共用。
+    """
+    if not gt_rel:
+        return repo_root / "Magneto" / "groundtruth"
+    return (repo_root / gt_rel).parent
+
+
 def build_lines(rows, repo_root, reps, first_rep=1):
     exp = f"'{(repo_root / 'scripts' / 'run_projection_experiment.sh').as_posix()}'"
     clean = f"'{(repo_root / 'scripts' / 'clean_run_dir.sh').as_posix()}'"
@@ -93,11 +107,7 @@ def build_lines(rows, repo_root, reps, first_rep=1):
                     f"{pair_id}: 客户端源码目录不存在——{source_abs}"
                     f"（跑了必然失败，白占机时；先确认 client-apps 下是否真有这个工程）")
 
-        # --groundtruth 要的是**根目录**，不是本漏洞的子目录：TestCaseService.getAllDataDir()
-        # 列的是 ground-truth-path 的直接子目录，再逐个读其中的 metainfo.json。
-        # 传成 <root>/<vuln> 会让它去 <root>/<vuln>/src 里找 metainfo.json，
-        # 然后抛 "Metainfo file is not exist: .../src"（12/8 试点批跑 4 轮全废在这上面）。
-        gt_abs = (repo_root / gt_rel).parent if gt_rel else repo_root / "Magneto" / "groundtruth"
+        gt_abs = groundtruth_root(repo_root, gt_rel)   # 见该函数的 docstring：这条曾废掉整批
         if gt_rel and not gt_abs.is_dir():
             problems.append(f"{pair_id}: groundtruth 根目录不存在——{gt_abs}")
 

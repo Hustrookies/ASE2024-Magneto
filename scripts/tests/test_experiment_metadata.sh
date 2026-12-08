@@ -102,6 +102,72 @@ else
 fi
 has "$WORK/e7.log" "非零退出" "报错点名是哪一轮失败"
 
+echo "== T4d-8: --first-rep k 让第 k 轮写进 rep<k>，且不碰 rep1..rep(k-1) =="
+# B2/B3 的批次要求「一个 batch_runner rep = 一次 JVM 运行」，这样 11 小时的批次可以
+# 在 rep 粒度上续跑；而聚合器要求 rep1..repN 同级，故必须由本脚本把轮次写到正确的名字上。
+bash "$EXP" --project "$WORK/proj" --cve CVE-2019-10086 --mode off --out "$WORK/e8" \
+     --reps 1 --first-rep 3 --skip-fuzz --groundtruth "$GT" --jar "$FAKE_JAR" >"$WORK/e8.log" 2>&1
+if [ -d "$WORK/e8/off/rep3" ]; then ok "写出了 rep3"; else bad "写出了 rep3"; fi
+if [ -d "$WORK/e8/off/rep1" ]; then bad "没有顺带创建 rep1（实际创建了）"; else ok "没有顺带创建 rep1"; fi
+if [ -d "$WORK/e8/off/rep2" ]; then bad "没有顺带创建 rep2（实际创建了）"; else ok "没有顺带创建 rep2"; fi
+check "rep3 的 jar-sha256.txt 正确" "$(cat "$WORK/e8/off/rep3/jar-sha256.txt" 2>/dev/null)" "$FAKE_SHA"
+
+echo "== T4d-9: --first-rep 缺省仍为 1（现有单调用用法逐字不变）=="
+bash "$EXP" --project "$WORK/proj" --cve CVE-2019-10086 --mode off --out "$WORK/e9" \
+     --reps 2 --skip-fuzz --groundtruth "$GT" --jar "$FAKE_JAR" >"$WORK/e9.log" 2>&1
+check "缺省时写出 rep1 与 rep2" "$(find "$WORK/e9/off" -maxdepth 1 -name 'rep*' | sort | xargs -n1 basename | tr '\n' ' ')" "rep1 rep2 "
+
+echo "== T4d-10: --first-rep 的取值必须在解析期校验（B0 的数值参数纪律）=="
+# 不校验的话 --first-rep abc 会让 bash 算术求值成 0，写出 rep0/rep-1 之类的目录，
+# 而聚合器按 rep1..repN 找，于是整批数据静默丢失。
+# 只测拒绝会是空过：--first-rep 尚未实现时它是"未知选项"，任何值都 rc=2，
+# 五条断言全绿却没测到任何东西。故配一条正向断言钉住"合法值必须被接受"。
+for bad_val in 0 abc -1 1.5; do
+  bash "$EXP" --project "$WORK/proj" --cve CVE-2019-10086 --mode off --out "$WORK/e10" \
+       --reps 1 --first-rep "$bad_val" --skip-fuzz --groundtruth "$GT" --jar "$FAKE_JAR" \
+       >"$WORK/e10-$bad_val.log" 2>&1
+  RC=$?
+  if [ "$RC" -ne 0 ]; then ok "--first-rep '$bad_val' 被拒绝 (rc=$RC)"
+  else bad "--first-rep '$bad_val' 被拒绝（实际 rc=0）"; fi
+done
+# 0002 必须按**十进制**接受为 2（bash 算术里前导 0 是八进制，与 batch_runner 的 10# 纪律一致）
+bash "$EXP" --project "$WORK/proj" --cve CVE-2019-10086 --mode off --out "$WORK/e10b" \
+     --reps 1 --first-rep 0002 --skip-fuzz --groundtruth "$GT" --jar "$FAKE_JAR" >"$WORK/e10b.log" 2>&1
+if [ -d "$WORK/e10b/off/rep2" ]; then ok "--first-rep 0002 按十进制写成 rep2"
+else bad "--first-rep 0002 按十进制写成 rep2（实际: $(find "$WORK/e10b/off" -maxdepth 1 -name 'rep*' 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' ')）"; fi
+
+echo "== T4d-11: 分三次调用跑满 3 轮后，summary.json 必须报告 3 轮而不是 1 轮 =="
+# 这是 B2 的实际接线：每轮一次独立调用。若聚合仍按 --reps 1 去读 rep1，
+# 三次调用会各自把 rep1 当成"全部数据"，summary.json 永远 n=1 —— 而 B3 的 CMH
+# 检验直接吃这个 n，等于用 1/3 的样本量算统计功效。
+O="$WORK/e11"
+for k in 1 2 3; do
+  bash "$EXP" --project "$WORK/proj" --cve CVE-2019-10086 --mode off --out "$O" \
+       --reps 1 --first-rep "$k" --skip-fuzz --groundtruth "$GT" --jar "$FAKE_JAR" \
+       >"$WORK/e11-$k.log" 2>&1
+done
+check "三个 rep 目录都在" "$(find "$O/off" -maxdepth 1 -name 'rep*' | wc -l)" "3"
+if [ -f "$O/off/summary.json" ]; then
+  NREQ=$(python3 -c "import json;print(json.load(open('$O/off/summary.json'))['reps_requested'])")
+  NREP=$(python3 -c "import json;print(len(json.load(open('$O/off/summary.json'))['per_rep']))")
+  check "summary.json 的 reps_requested = 3（按 rep1..rep3 整个区间聚合）" "$NREQ" "3"
+  # 断言 per_rep 的长度而不是 reps_completed：后者是「有有效数据的轮数」，
+  # 而本 fixture 用假 jar、JVM 立即失败、产不出 output，completed 恒为 0。
+  # 要证的是聚合器**读了三轮**，这正是分轮调用最容易错的地方。
+  check "summary.json 的 per_rep 覆盖 3 轮" "$NREP" "3"
+else
+  bad "summary.json 存在"; bad "reps_requested = 3"; bad "per_rep 覆盖 3 轮"
+fi
+
+echo "== T4d-12: 后一轮不得删掉前一轮的产物（rm -rf 只作用于本轮目录）=="
+if [ -f "$O/off/rep1/exit-status" ] && [ -f "$O/off/rep2/exit-status" ]; then
+  ok "rep1 与 rep2 的 exit-status 都还在"
+else
+  bad "rep1 与 rep2 的 exit-status 都还在"
+fi
+U=$(cat "$O"/off/rep*/jar-sha256.txt 2>/dev/null | sort -u | wc -l)
+check "三轮 jar sha 一致" "$U" "1"
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]

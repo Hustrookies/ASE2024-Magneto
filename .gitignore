@@ -116,7 +116,10 @@ runs/*
 # 必须放在上面的 *.js 负向规则之后——否则 scripts/node_modules 里的 js 会被重新纳入。
 node_modules/
 
-# 批跑队列不入库：它是 make_skipfuzz_queue.py 从 dataset/dataset_v1.csv 现生成的中间产物，
-# 入库就会与生成器漂移（生成器改了、committed 的队列还是旧的，跑出来的批次无人能复现）。
-# 要复现某一批就重跑一次生成器；真正需要留证的是 batch_runner 写在实验根目录的 MANIFEST。
+# 批跑队列不入库：它是 make_skipfuzz_queue.py / make_screen_queue.py 从 dataset_v1.csv
+# 与 screen18.txt 现生成的中间产物，入库就会与生成器漂移（生成器改了、committed 的队列
+# 还是旧的，跑出来的批次无人能复现）。要复现某一批就重跑一次生成器；真正需要留证的是
+# batch_runner 写在实验根目录的 MANIFEST（jar sha256 + git head），以及入库的参数矩阵
+# experiments/dec-screen.json —— 矩阵是**设计**，队列是**执行指令**，两者职责不同。
 dataset/queue-*.tsv
+experiments/queue-*.tsv
