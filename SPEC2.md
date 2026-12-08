@@ -275,14 +275,23 @@ feedback_category    string    末次诊断的失败类别（未触发则 null�
 4. `scripts/validate_dataset.py` + `dataset/README.md`（含三方口径披露表原文）。
 
 **验收标准：**
-- [ ] `dataset_v1.csv` = 表头 + **84 行 × 19 列**；`client_repo`/`client_module`/`vuln_id`/`upstream_ga`/`ours_result`/`vesta_result`/`mimicry_result` 七列**零空值**；`validate_dataset.py` 退出码 0
-- [ ] 构建脚本打印的三方交集 = **84**
-- [ ] `build_status` 84 行全部 ∈ {`ok`,`failed`,`oom`,`timeout`,`skipped`}；**`ok` ≥ 42**（不足触发 §6 R1）；每个非 `ok` 附一行失败原因
-- [ ] `chain_stability` 全部 ∈ {`stable`,`unstable`}，判据为**链签名集合相等**；`dataset/chain_signatures.json` 落盘原始 3 次签名
-- [ ] `chain_signature.py` 有效性验证：同一 rep 两次运行输出**相同**签名；对 `runs/v3-qlexpress` 的 3 个 rep 输出**不同**签名（该工程已知不稳定，正好当反例）
-- [ ] 从空目录重跑 `build_dataset_v1.py`，产出与已提交版本 **`diff` 为空**
-- [ ] `dataset/README.md` 含三方口径表：本系统/Magneto = 本文实测；Mimicry、Vesta = **仓库录制结果，本文未独立复现**
-- [ ] 合并批跑在 **≤24 h** 内完成
+- [x] `dataset_v1.csv` = 表头 + **84 行 × 19 列**；`client_repo`/`client_module`/`vuln_id`/`upstream_ga`/`ours_result`/`vesta_result`/`mimicry_result` 七列**零空值**；`validate_dataset.py` 退出码 0；*12 条判据全 PASS、rc=0；测试 T-BD-6（真实数据 84×19、七列零空值、pair_id 唯一且已排序且不含 `/`）+ `test_validate_dataset.sh` 23/23*
+- [x] 构建脚本打印的三方交集 = **84**；*实测输出 `三方 result.json 计数: ours=84 vesta=84 mimicry=84` / `三方交集 = 84（客户端 49 个 × 漏洞 32 个）`。归一化按「首段是否为漏洞」切分而非固定深度（客户端路径最深 4 级）；方向写反在真实数据上也会得到 84，故 fixture 里专门放了一个「只在 ours 出现」的对来证明交集真的是交集（T-BD-1）*
+- [x] `build_status` 84 行全部 ∈ {`ok`,`failed`,`oom`,`timeout`,`skipped`}；**`ok` ≥ 42**（不足触发 §6 R1）；每个非 `ok` 附一行失败原因；*实测 **ok=70 / failed=12 / oom=2**，`ok ≥ 42` 宽裕达标，**§6 R1 未触发**，广度筛与深度消融都不需降级。失败原因按 `Caused by:` > `Exception in thread`/OOM > `ERROR` 的优先级从**内层**日志取：8 对 `client project package fail`、4 对 `dependency tree file is not exist`、2 对 `OutOfMemoryError: GC overhead limit exceeded`。2 个 oom 未按 R2 抬堆重试（默认堆已约 875 MB，抬到 1500 m 会把宿主机推进 swap，且 ok=70 不缺这 2 对）*
+- [x] `chain_stability` 全部 ∈ {`stable`,`unstable`}，判据为**链签名集合相等**；`dataset/chain_signatures.json` 落盘原始 3 次签名；*实测 **stable=62 / unstable=22**，**`ok ∩ stable = 62`** 即 B2 候选池（只需 18 对）。22 个 unstable = 14 个构建就没过的 + 8 个能跑但链集合跨轮不等的；**`QLExpress__CVE-2019-10086` 三轮链数 342/126/237，正是 11 月「full 臂 LLM 请求数反而更高」假象的元凶，这次被自己的判据抓了出来**。有效签名不足 3 份一律判 unstable（保守侧）。候选池多样性已预检 B2 四项配额：vuln_id 30 / upstream_ga 20 / client_repo 36 / expected_throwable 13（含 None 20 对），全部宽裕达标*
+- [x] `chain_signature.py` 有效性验证：同一 rep 两次运行输出**相同**签名；对 `runs/v3-qlexpress` 的 3 个 rep 输出**不同**签名（该工程已知不稳定，正好当反例）；*T-CS-9（真实 `v3-validator/full/rep1` 两次运行签名相同、链数 6）+ T-CS-10（`v3-qlexpress` 三个 rep 集合签名去重后仍为 3，链数 583/35/404）。集合签名取「各链签名排序后再哈希」，变异验证：去掉 `sorted()` 则 T-CS-2 转红*
+- [x] 从空目录重跑 `build_dataset_v1.py`，产出与已提交版本 **`diff` 为空**；*T-BD-4（fixture）+ T-BD-7（真实数据）双重复验 diff 为空。9 个漏洞有多 testcase，取值规则定为按 `(className, methodName)` 排序取第一个——**与 `metainfo.json` 的书写顺序无关**，否则上游重排一次字段就会让这条验收失效*
+- [x] `dataset/README.md` 含三方口径表：本系统/Magneto = 本文实测；Mimicry、Vesta = **仓库录制结果，本文未独立复现**；*已落盘，并由 `validate_dataset.py` 机械校验这三个措辞是否在场（T-VD-10：删掉披露则 rc=1）*
+- [x] 合并批跑在 **≤24 h** 内完成；*252 轮总机时 **5.3 h**（均值 75 s／轮，中位 51 s，最长 545 s），磁盘峰值 **385 MB**（边跑边清生效；不清则 252 × 82 MB ≈ 20 GB > 15 GB 可用），LLM 花费 **¥0**。拆成 r1（84 轮）先量通过率、再补 r2/r3（168 轮）——`--first-rep` 就是为这个拆法加的*
+
+**B1 实测补充：**
+
+- **试点批跑抓到一个会废掉整批 20 h 的真 bug**：`--groundtruth` 传的是漏洞子目录而非根目录，`TestCaseService.getAllDataDir()` 列的是根目录的直接子目录，于是它去 `<vuln>/src` 找 `metainfo.json` 并抛 `Metainfo file is not exist`。已修 + 回归测试 T-MQ-9。
+- **回填的 `fail_reason` 一度全是废话**：外层 `run.log` 里只有 `run_projection_experiment.sh` 自己那句 `ERROR: 1/1 个 rep 的 JVM 非零退出`，而它排序在内层日志之前，逐文件比优先级就永远只拿到它（等于把 `build_status` 重说一遍）。改为**跨日志取最高优先级**后，14 个非 ok 对全部拿到真实根因。变异验证能精确复现原症状（T-BF-14）。
+- **失败完全确定，无一偶发**：同样 14 对三轮全败、70 对三轮全过。`build_status` 取"三轮里最严重"与取"任一轮成功"在本数据集上结论一致，但保守规则仍保留。
+- **失败高度集中在多级客户端（Maven 子模块）**：8 个 `client project package fail` 全是多级路径；多级通过率 69%（22/32）vs 单级 92%（48/52）。这会让数据集系统性偏向单模块工程，须与 R10 的稳定性偏倚一起写进 B3 的选择偏倚段落。
+- 事先担心的 Maven 3.8.1+ http 仓库封禁（49 个客户端里 27 个声明了 `http://`，涉及 47 对）被数据推翻：真正卡住的只有 4 对。**声明 ≠ 失败**，只在实际要从该仓库取件时才炸——这也是"先跑 r1 量通过率再决定 r2/r3"这个拆法的价值：否则我会带着"通过率可能只有 37/84"的错误预期去设计降级方案。
+- 脚本测试累计 **11 个文件 299 项断言全绿**（B1 新增 5 个文件 131 项）；`chain_signature.py`、`build_dataset_v1.py`、`make_skipfuzz_queue.py`、`backfill_dataset.py` 各自都做了变异验证（改坏一处即有指定测试转红），共 12 项变异全部被捕获。
 
 ### B2 广度筛实验（12/12—12/13，108 轮 @60 s，~13 h 批次）｜对应计划 D2
 

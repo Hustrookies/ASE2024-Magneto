@@ -108,25 +108,31 @@ def outcome_text(statuses):
 
 
 def extract_fail_reason(rep_dir, limit=REASON_LIMIT):
-    """从内层 run.log(.gz) 抓一行最有诊断价值的报错，作为「非 ok 的一行失败原因」。
+    """从该 rep 的**所有**日志里抓一行最有诊断价值的报错，作为「非 ok 的一行失败原因」。
+
+    优先级必须跨日志比、而不是逐日志比：外层 <rep_dir>/run.log 里只有
+    run_projection_experiment.sh 自己那句 "ERROR: 1/1 个 rep 的 JVM 非零退出: rep1(exit=1)"，
+    而它排序在内层日志之前。逐文件返回会永远只拿到这句——它等于把 build_status 重说一遍，
+    真正的根因（Caused by / OutOfMemoryError）在内层 <out>/<mode>/rep1/run.log(.gz) 里。
+    12/8 回填 84 对时实测全部 14 个非 ok 对都是这句废话，故改为跨日志取最高优先级。
 
     批跑里 clean_run_dir.sh 已把日志压成 .gz，两种后缀都要能读。
-    单遍流式扫描、只为每个优先级记住第一条命中，不把整份日志读进内存——
+    单遍流式扫描、每个优先级只记第一条命中，不把整份日志读进内存——
     真实日志 18 MB 起，全量 list() 会吃到约 63 MB RSS，而本机仅约 1 GB 可用。
     """
     logs = sorted(rep_dir.rglob("run.log")) + sorted(rep_dir.rglob("run.log.gz"))
+    best = [None] * len(ERROR_PRIORITY)
     for log in logs:
         opener = (gzip.open(log, "rt", encoding="utf-8", errors="replace")
                   if log.name.endswith(".gz") else
                   log.open(encoding="utf-8", errors="replace"))
-        best = [None] * len(ERROR_PRIORITY)
         try:
             for raw in opener:
                 line = raw.strip()
                 if not line:
                     continue
                 for index, group in enumerate(ERROR_PRIORITY):
-                    if best[index] is None and any(m in line for m in group):
+                    if best[index] is None and any(marker in line for marker in group):
                         best[index] = line[:limit]
                 if all(b is not None for b in best):
                     break
@@ -134,10 +140,12 @@ def extract_fail_reason(rep_dir, limit=REASON_LIMIT):
             continue
         finally:
             opener.close()
-        for candidate in best:
-            if candidate:
-                # notes 用 "; " 分隔，报错行里的分号会破坏这个约定
-                return candidate.replace(";", ",").replace("\t", " ")
+        if all(b is not None for b in best):
+            break
+    for candidate in best:
+        if candidate:
+            # notes 用 "; " 分隔，报错行里的分号会破坏这个约定
+            return candidate.replace(";", ",").replace("\t", " ")
     return None
 
 

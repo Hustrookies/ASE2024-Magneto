@@ -116,14 +116,15 @@ def validate(dataset, signatures_path, readme_path, expect_rows, min_ok, report)
             missing = sorted(set(ids) - set(sigs))
             report.check(not missing, "chain_signatures.json 覆盖全部 pair",
                          f"缺 {len(missing)} 个，例: {missing[:5]}")
-            empty = [k for k, v in sigs.items() if not v.get("runs")]
             disagreed = [r["pair_id"] for r in rows
                          if r["pair_id"] in sigs
                          and bool(sigs[r["pair_id"]].get("stable")) != (r["chain_stability"] == "stable")]
             report.check(not disagreed, "CSV 的 chain_stability 与签名文件里的判定一致",
                          f"{len(disagreed)} 处不一致，例: {disagreed[:5]}")
-            ran = [k for k in sigs if k not in empty]
-            print(f"        （{len(ran)} 个 pair 有实际运行签名，{len(empty)} 个从未跑通）")
+            ran = [k for k, v in sigs.items()
+                   if any(r.get("set_sig") for r in v.get("runs") or [])]
+            print(f"        （{len(ran)} 个 pair 至少有一轮产出了链签名，"
+                  f"{len(sigs) - len(ran)} 个从未跑出链——即 build_status 非 ok 的那些）")
 
     # ---- README 的三方口径披露 ----
     if not readme_path.is_file():

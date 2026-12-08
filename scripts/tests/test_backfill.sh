@@ -215,6 +215,39 @@ case "$N" in
 esac
 check "剥掉回填键后原始两项都还在" "$(printf '%s' "$N" | grep -o 'testcase_rule=' | wc -l)" "1"
 
+echo "== T-BF-14: 外层的笼统 ERROR 不得盖过内层的根因（12/8 回填 84 对时实测踩到）=="
+# 生产接线里外层 <rep>/run.log 只有 run_projection_experiment.sh 自己那句
+# "ERROR: 1/1 个 rep 的 JVM 非零退出"，而它排序在内层日志之前。逐文件比优先级会永远只拿到它，
+# 于是 14 个非 ok 对的 fail_reason 全是同一句废话（等于把 build_status 重说一遍）。
+mk_csv "$WORK/d14.csv" p14
+W="$WORK/w14"; mkdir -p "$W"; : > "$W/status.tsv"
+mk_rep "$W" p14 1 failed none; mk_rep "$W" p14 2 failed none; mk_rep "$W" p14 3 failed none
+for k in 1 2 3; do
+  R="$W/p14--r$k"
+  cat > "$R/run.log" <<'LOG'
+[off rep1] running...
+[off rep1] exit=1
+ERROR: 1/1 个 rep 的 JVM 非零退出: rep1(exit=1)
+LOG
+  I="$R/exp/off/rep1"
+  cat > "$I/run.log" <<'LOG'
+2026-12-08 02:15:35.772 ERROR 1146485 --- [main] com.magneto.Magneto : ParsingMavenDependencyTreeError:
+Exception in thread "main" java.lang.RuntimeException: java.lang.RuntimeException: wrapper
+Caused by: java.lang.RuntimeException: dependency tree file is not exist
+LOG
+  gzip -f "$I/run.log"
+done
+python3 "$BF" --dataset "$WORK/d14.csv" --batch "$W" --out "$WORK/o14.csv" >/dev/null 2>&1
+R14=$(field "$WORK/o14.csv" p14 notes)
+case "$R14" in
+  *"dependency tree file is not exist"*) ok "取到内层的根因行" ;;
+  *) bad "取到内层的根因行（实得: $R14）" ;;
+esac
+case "$R14" in
+  *"个 rep 的 JVM 非零退出"*) bad "外层那句废话没有盖过根因（实得: $R14）" ;;
+  *) ok "外层那句废话没有盖过根因" ;;
+esac
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]

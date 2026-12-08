@@ -170,16 +170,101 @@ puring 链数在 **35 / 404 / 583** 之间波动，两臂实际跑的是不同�
   `Caused by:` > `Exception in thread` / `OutOfMemoryError` / `BUILD FAILURE` > `ERROR`。
   Spring 的 `ERROR` 行往往先出现，但它只说"哪一步炸了"，`Caused by` 才说"为什么炸"。
 
+## 批跑结果（2026-12-08/09）
+
+84 对 × 3 轮 `--skip-fuzz`，共 **252 轮**，`--mode off`、`--timeout 1800`，
+全部跑在同一个冻结 jar 上（sha256 前缀 `a984d49fc6931876`，git head `f18be25f`——
+即 jar 冻结时的 HEAD，其后 B0/B1 的提交没有重建 jar，故三轮代码完全一致）。
+
+| 项 | 值 |
+|---|---|
+| 总机时 | **5.3 h**（均值 75 s／轮，中位 51 s，最长 545 s） |
+| 磁盘峰值 | **385 MB**（边跑边清生效；不清则 252 × 82 MB ≈ 20 GB > 15 GB 可用） |
+| LLM 花费 | **¥0**（`--skip-fuzz` 不调 LLM） |
+
+### `build_status`
+
+| 状态 | 对数 | 客户端 | 根因（取自内层日志的 `Caused by`） |
+|---|---|---|---|
+| `ok` | **70** | 41 个 | — |
+| `failed` | 8 | CarStoreApi、axon-server-se、db、rike、son-editor | `client project package fail`——工具会对客户端跑 `mvn clean package -DskipTests`，这一步没过 |
+| `failed` | 4 | JsonConfiguration、knetbuilder | `dependency tree file is not exist`——`mvn dependency:tree` 失败，见局限 1 |
+| `oom` | 2 | jfinal | `OutOfMemoryError: GC overhead limit exceeded`（默认堆约 875 MB） |
+
+**失败是完全确定的，没有一对是偶发的**：同样那 14 对三轮全败，70 对三轮全过。
+所以 `build_status` 取"三轮里最严重"与取"任一轮成功"在本数据集上结论一致——
+但这个规则仍然保留，因为它才是保守的那一边，而本次恰好没有偶发不代表下一批也没有。
+
+`ok = 70 ≥ 42`，**§6 R1（构建通过率过低）未触发**，广度筛与深度消融都不需要降级。
+
+2 个 `oom` 对未按 R2 用 `--xmx 1500m` 重试：默认堆已是物理内存的 1/4，抬到 1500 m 会把
+宿主机推进 swap 拖慢整批，而 `ok=70` 本来就不缺这 2 对。按 R2 前半句记 `oom` 并排除。
+
+### `chain_stability`
+
+| 判定 | 对数 |
+|---|---|
+| `stable` | **62** |
+| `unstable` | 22（= 14 个构建就没过的 + 8 个能跑但链集合跨轮不等的） |
+
+**`ok ∩ stable = 62`，即 B2 广度筛的候选池**（只需从中选 18 对）。
+
+能跑通但链不稳定的 8 对，三轮的链数分别是：
+
+| pair | 三轮链数 |
+|---|---|
+| `wechat-ssm__CVE-2020-13956` | 748 / 680 / 476 |
+| `flow__CVE-2023-43642` | 416 / 372 / 682 |
+| `QLExpress__CVE-2019-10086` | 342 / 126 / 237 |
+| `archivefs__CVE-2021-35516` | 17 / 78 / 44 |
+| `adyen-api__CVE-2020-13956` | 50 / 8 / 43 |
+| `base-starter__CVE-2022-25845` | 7 / 6 / 12 |
+| `geek-framework__CVE-2022-25845` | 9 / 5 / 5 |
+| `kafka-keyvalue__CVE-2020-13956` | 4 / 3 / 4 |
+
+**`QLExpress` 正是 11 月那个假象的元凶**，这次被自己的判据抓了出来：链数在 126—342 之间
+波动，两臂根本不可能跑同一条链，所以 11 月"`full` 臂 LLM 请求数反而更高"的读数无效
+（见 [../docs/s5-evidence/RESULTS.md](../docs/s5-evidence/RESULTS.md) §6.1）。
+注意波动不只在超大工程上：`kafka-keyvalue` 只有 3—4 条链也一样不稳。
+**这条判据不是给大工程准备的特例，而是每一对都要过的筛子。**
+
+### 候选池的多样性（B2 配额预检）
+
+SPEC2 §4 B2 要求选出的 18 对覆盖 ≥8 个 `vuln_id`、≥3 个 `upstream_ga`、
+≥3 种 `expected_throwable`（含 ≥1 个 `None`）、≥12 个 `client_repo`。
+62 对的候选池本身就有：
+
+| 维度 | 候选池内不同取值数 | B2 配额 |
+|---|---|---|
+| `vuln_id` | 30 | ≥8 |
+| `upstream_ga` | 20 | ≥3 |
+| `client_repo` | 36 | ≥12 |
+| `expected_throwable` | 13（其中 `None` 20 对） | ≥3 且含 ≥1 个 `None` |
+
+配额全部宽裕达标，B2 的选样有余地按"覆盖最多维度"来挑，不必为凑数放宽 `stable` 判据。
+
 ## 已知局限
 
 1. **`build_status` 测的是本机的构建环境，不只是工程本身能不能被分析。**
    Maven 3.8.1+ 默认封禁 `http://` 仓库（`maven-default-http-blocker`），而 49 个客户端里
    **27 个的 pom 声明了 http 仓库**（涉及 47 对）。声明 ≠ 一定失败，只在实际需要从该仓库
-   取件时才炸——实测真正卡在依赖解析的只有少数几对，但这些对的 `failed` 反映的是
-   "2026 年的 Maven 策略 + 那些老仓库现在还在不在"，不是"这个客户端不适合做实验"。
+   取件时才炸——实测真正卡在 `dependency tree file is not exist` 的只有 **4 对**。
+   但这 4 对的 `failed` 反映的是"2026 年的 Maven 策略 + 那些老仓库现在还在不在"，
+   不是"这个客户端不适合做实验"。同理，8 对 `client project package fail` 是工具内嵌的
+   `mvn clean package -DskipTests` 没过，也属于构建环境问题。
    论文里报告样本量时必须带上这一条。
-2. **多级客户端路径多半是 Maven 子模块**，父 pom 不在本地时无法独立解析依赖
-   （`Online_Train_Ticket_Reservation_System/Code`、`RuoYi-Vue-Multi-Tenant/multi-tenant-server`、
-   `weblaf/modules/core` 三个已确认父 pom 缺失）。
+2. **失败高度集中在多级客户端路径（Maven 子模块）上。**
+   8 个 `client project package fail` 的对**全部**是多级路径；多级客户端通过率
+   **69%（22/32）**，单级 **92%（48/52）**。子模块脱离父 pom 单独构建本来就更容易失败。
+   后果是数据集会**系统性地偏向单模块工程**——这一点必须和 §6 R10 的
+   "稳定性排除导致样本偏向小、稳、低断点率工程"一起写进选择偏倚段落。
+   （注：先前按"pom 里有 `<parent>` 且父 pom 不在本地"这个启发式点名的 3 个客户端
+   ——`Online_Train_Ticket_Reservation_System/Code`、`RuoYi-Vue-Multi-Tenant/multi-tenant-server`、
+   `weblaf/modules/core`——实测**全部通过且 stable**，所以那个启发式不是有效的失败预测因子，
+   此处只保留实测的通过率差异。）
 3. **9 个漏洞有多个 testcase 而工具随机挑**，见上。
 4. 三方 baseline 的结果是录制值，本文未独立复现，见上。
+5. **`build_status` 的三轮全过／全败意味着本批没有测到偶发性。**
+   这不等于偶发性不存在——它只说明"能不能构建"是确定的，而链集合的稳定性
+   （`chain_stability`）在 8 个能跑通的对上确实不稳定。两者是不同层面的可复现性，
+   不要混为一谈。
