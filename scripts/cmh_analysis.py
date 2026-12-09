@@ -146,11 +146,16 @@ def load_observations(evidence, treat, control):
                             f"{path}: rep {rep} 的 chain_len/success_step 不是整数——{exc}")
                     key = (pair, arm, rep, sig)
                     walked = success_step == chain_len - 1
-                    if key in obs and obs[key] != walked:
+                    # 次要终点的观测值：归一化深度 = success_step / (chain_len-1)。
+                    # chain_len==1 的链没有步骤，视为平凡走通（深度 1.0）。
+                    depth = (1.0 if walked else 0.0) if chain_len <= 1 \
+                        else success_step / (chain_len - 1)
+                    value = (walked, depth)
+                    if key in obs and obs[key] != value:
                         raise AnalysisError(
-                            f"{path}: rep {rep} 的链 {sig} 出现了互相矛盾的走通判定"
+                            f"{path}: rep {rep} 的链 {sig} 出现了互相矛盾的观测值"
                             f"（同一链多个 vul_name 且结果不一致），无法确定观测单元")
-                    obs[key] = walked
+                    obs[key] = value
 
     for arm in (treat, control):
         if arm not in arms_seen:
@@ -197,13 +202,16 @@ def apply_min_n(obs, pairs, treat, control, min_n):
 def build_strata(obs, treat, control):
     """把观测按 (案例, 链签名) 汇成 2×2 表。"""
     table = {}
-    for (pair, arm, _rep, sig), walked in obs.items():
+    for (pair, arm, _rep, sig), (walked, depth) in obs.items():
         cell = table.setdefault((pair, sig), {"case": pair, "chain_sig": sig,
-                                              "a": 0, "b": 0, "c": 0, "d": 0})
+                                              "a": 0, "b": 0, "c": 0, "d": 0,
+                                              "depths_treat": [], "depths_control": []})
         if arm == treat:
             cell["a" if walked else "b"] += 1
+            cell["depths_treat"].append(depth)
         else:
             cell["c" if walked else "d"] += 1
+            cell["depths_control"].append(depth)
 
     usable, thin = [], []
     for key in sorted(table):
@@ -215,11 +223,55 @@ def build_strata(obs, treat, control):
         cell["N"] = n1 + n0
         cell["m1"] = cell["a"] + cell["c"]
         cell["m0"] = cell["b"] + cell["d"]
+        # 「零余量」= 二值终点在该层根本没有可测空间：两臂全走通或两臂全未走通。
+        # 这类层对 CMH 贡献权重却不贡献信号，会把合并 RD 往 0 拉，并使 CI 变窄——
+        # 于是 §5.2 的「无显著效应（确定的阴性）」可能是**测不出来**而不是真的没有效应。
+        cell["zero_headroom"] = (cell["m1"] == 0 or cell["m0"] == 0)
         if n1 < 2 or n0 < 2:
             thin.append(cell)
         else:
             usable.append(cell)
     return usable, thin
+
+
+def _mean(xs):
+    return sum(xs) / len(xs)
+
+
+def _sample_var(xs):
+    """样本方差（n−1）。调用方已保证 n≥2（薄层在 build_strata 里就被剔除了）。"""
+    mu = _mean(xs)
+    return sum((x - mu) ** 2 for x in xs) / (len(xs) - 1)
+
+
+def mh_mean_difference(strata):
+    """连续性次要终点：归一化深度的层加权均值差（与 MH-RD 同一套权重与方差结构）。
+
+    存在的理由：二值「整链走通」在真实数据上大面积退化——B2 的 18 对里 14 对两臂走通率
+    完全相同，deep5 五对**全部**如此。根因是 B2 判据① 只要求 `totalSuccessStep>0`
+    （有一步成功），并不保证"整链走通"有方差。主判据因此在多数层上 p=1、CI 宽度 0，
+    会被 §5.2 判成「无显著效应（确定的阴性）」，而那不是确定的阴性，是没有可测空间。
+
+    本终点保留 §5.1 观测单元的原文（"单个 rep 在单个 (案例,链签名) 上的 `success_step`"），
+    只是不做二值化。**§5.2 的判定标签仍只由主判据决定**，本终点是敏感性分析。
+    """
+    sum_w = 0.0
+    sum_w_diff = 0.0
+    sum_var = 0.0
+    for s in strata:
+        d1, d0 = s["depths_treat"], s["depths_control"]
+        n1, n0 = len(d1), len(d0)
+        w = n1 * n0 / (n1 + n0)
+        m1, m0 = _mean(d1), _mean(d0)
+        s["depth_treat"] = m1
+        s["depth_control"] = m0
+        s["depth_diff"] = m1 - m0
+        sum_w += w
+        sum_w_diff += w * (m1 - m0)
+        sum_var += (w ** 2) * (_sample_var(d1) / n1 + _sample_var(d0) / n0)
+    md = sum_w_diff / sum_w
+    se = math.sqrt(sum_var / (sum_w ** 2))
+    return md, se, md - Z95 * se, md + Z95 * se
 
 
 def cmh_test(strata):
@@ -274,7 +326,7 @@ def case_directions(obs, cases, treat, control):
     rows = []
     for case in cases:
         t_tot = t_hit = c_tot = c_hit = 0
-        for (pair, arm, _rep, _sig), walked in obs.items():
+        for (pair, arm, _rep, _sig), (walked, _depth) in obs.items():
             if pair != case:
                 continue
             if arm == treat:
@@ -370,6 +422,8 @@ def analyse(evidence, treat, control, min_n, alpha, width_threshold):
 
     chi2, p_value, sum_ae, sum_v = cmh_test(strata)
     rd, se, ci_low, ci_high = mh_risk_difference(strata)
+    depth_md, depth_se, depth_lo, depth_hi = mh_mean_difference(strata)
+    zero_headroom = [s for s in strata if s["zero_headroom"]]
     case_rows = case_directions(obs, cases, treat, control)
     selection = chain_selection(obs, cases, treat, control)
 
@@ -405,8 +459,19 @@ def analyse(evidence, treat, control, min_n, alpha, width_threshold):
         "reps_per_cell": {f"{k[0]}/{k[1]}": len(v) for k, v in sorted(reps.items())},
         "strata": [{k: s[k] for k in ("case", "chain_sig", "a", "b", "c", "d",
                                       "n1", "n0", "N", "m1", "m0", "expected", "variance",
-                                      "weight", "p_treat", "p_control", "rd_stratum")}
+                                      "weight", "p_treat", "p_control", "rd_stratum",
+                                      "zero_headroom", "depth_treat", "depth_control",
+                                      "depth_diff")}
                    for s in strata],
+        "n_strata_zero_headroom": len(zero_headroom),
+        "zero_headroom_strata": [{"case": s["case"], "chain_sig": s["chain_sig"],
+                                  "n_treat": s["n1"], "n_control": s["n0"],
+                                  "all_walked": s["m0"] == 0} for s in zero_headroom],
+        "depth_endpoint": "success_step / (chain_len - 1)，连续性次要终点（敏感性分析）",
+        "depth_md": depth_md, "depth_se": depth_se,
+        "depth_ci_low": depth_lo, "depth_ci_high": depth_hi,
+        "depth_ci_width": depth_hi - depth_lo,
+        "depth_n_strata": len(strata),
         "cmh_chi2": chi2, "p_value": p_value,
         "sum_a_minus_e": sum_ae, "sum_v": sum_v,
         "rd": rd, "se_rd": se, "ci_low": ci_low, "ci_high": ci_high,
@@ -462,6 +527,33 @@ def render_markdown(r):
     if r["gap_note"]:
         L.append("")
         L.append(f"> **§5.2 覆盖缺口的裁定**：{r['gap_note']}")
+    L.append("")
+    L.append("### 连续性次要终点：归一化深度（敏感性分析，**不参与判定**）")
+    L.append("")
+    L.append(f"终点定义：`{r['depth_endpoint']}`，即该 rep 在该链上走完了全部步骤的多大比例。"
+             "用与主判据**完全相同**的分层、MH 权重与 §5.3 剔除规则，只是不做二值化。")
+    L.append("")
+    L.append("| 量 | 值 |")
+    L.append("|---|---|")
+    L.append(f"| 层加权深度均值差 MD | **{r['depth_md']:+.4f}** |")
+    L.append(f"| MD 的标准误 | {r['depth_se']:.4f} |")
+    L.append(f"| MD 的 95% CI | [{r['depth_ci_low']:+.4f}, {r['depth_ci_high']:+.4f}]"
+             f"（宽度 {r['depth_ci_width']:.4f}） |")
+    L.append(f"| 参与层数 | {r['depth_n_strata']}（与主判据同一批层） |")
+    L.append("")
+    L.append(f"**为什么必须有这一栏**：{r['n_strata_zero_headroom']}/{r['n_strata_used']} "
+             "个层在二值终点上**零余量**（两臂全走通或全未走通）。这些层对 CMH 贡献权重却"
+             "不贡献信号，会把合并 RD 拉向 0 并让 CI 变窄，于是 §5.2 的「无显著效应"
+             "（确定的阴性）」有可能是**测不出来**而不是真的没有效应。"
+             "根因是 B2 的入选判据① 只要求 `totalSuccessStep>0`（有一步成功），"
+             "并不保证\"整链走通\"这个更严的终点有方差。")
+    if r["zero_headroom_strata"]:
+        L.append("")
+        L.append("| 案例 | 链签名 | n(treat) | n(control) | 形态 |")
+        L.append("|---|---|---|---|---|")
+        for z in r["zero_headroom_strata"]:
+            L.append(f"| `{z['case']}` | `{z['chain_sig']}` | {z['n_treat']} | {z['n_control']} | "
+                     f"{'两臂全走通（天花板）' if z['all_walked'] else '两臂全未走通（地板）'} |")
     L.append("")
     L.append("### 案例级方向一致性（**仅描述性检查，不作为假设检验**）")
     L.append("")
@@ -551,6 +643,14 @@ def warn(r):
         print(f"WARNING: 层 (案例={t['case']}, 链签名={t['chain_sig']}) 在某一臂只有 "
               f"n={min(t['n_treat'], t['n_control'])} 轮，RD 方差无定义 -> 同时退出 CMH 与 RD",
               file=sys.stderr)
+    if r["n_strata_zero_headroom"]:
+        n, tot = r["n_strata_zero_headroom"], r["n_strata_used"]
+        print(f"WARNING: {n}/{tot} 个层在二值终点上**零余量**（两臂全走通或全未走通）。"
+              f"这些层对 CMH 贡献权重却不贡献信号，会把合并 RD 拉向 0 并让 CI 变窄——"
+              f"故本目录下的「无显著效应」可能是**测不出来**而非真的无效应，"
+              f"RESULTS.md 必须同时给出连续性次要终点（归一化深度均值差 "
+              f"{r['depth_md']:+.4f}，95% CI [{r['depth_ci_low']:+.4f}, {r['depth_ci_high']:+.4f}]）"
+              f"并说明有多少案例本身缺乏可测空间", file=sys.stderr)
     if r["se_rd"] == 0:
         print("WARNING: RD 的标准误为 0（各层内比例全为 0 或 1），95% CI 退化为一个点；"
               "这通常意味着 fixture 或数据过于极端，解读时须知 CI 宽度不具信息量",
@@ -600,6 +700,9 @@ def main():
     print(f"  CMH χ²={r['cmh_chi2']:.4f}  p={r['p_value']:.4g}")
     print(f"  RD={r['rd']:+.4f}  SE={r['se_rd']:.4f}  "
           f"95% CI=[{r['ci_low']:+.4f}, {r['ci_high']:+.4f}]  宽度={r['ci_width']:.4f}")
+    print(f"  [次要终点] 归一化深度均值差 MD={r['depth_md']:+.4f}  SE={r['depth_se']:.4f}  "
+          f"95% CI=[{r['depth_ci_low']:+.4f}, {r['depth_ci_high']:+.4f}]")
+    print(f"  零余量层 {r['n_strata_zero_headroom']}/{r['n_strata_used']}（二值终点无可测空间）")
     print(f"  案例方向一致 {r['cases_consistent']}/{r['n_cases']}"
           f"（不反号口径，描述性；严格同号口径 cases_consistent_strict="
           f"{r['cases_consistent_strict']}）")

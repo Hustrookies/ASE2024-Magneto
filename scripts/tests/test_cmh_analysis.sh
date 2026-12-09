@@ -452,6 +452,48 @@ python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 --out "$WOR
 check "2 个案例反号 -> 一致数 = 3（<4/5 门槛 4.0）" "$(jget "$WORK/13b.json" cases_consistent)" "3"
 check "  故不判「显著正向」（落 §5.2 缺口 -> 证据不足）" "$(jget "$WORK/13b.json" label)" "证据不足"
 
+echo "== T-CMH-14: 连续性次要终点（归一化深度）+ 零余量层披露 =="
+# 为什么必须有这个：**二值「整链走通」在真实数据上大面积退化**。
+# 实测 B2 的 18 对里 14 对两臂走通率完全相同（deep5 五对**全部**如此：
+# OmegaTester/RuoYi/elasticsearch 两臂都 0%，base-starter/bean-query 两臂都 100%）。
+# D3 的 OmegaTester 20 轮同样：链 37f8e10c 两臂 20/20 都停在 success_step=3 / chain_len=5，
+# 链 f2e591f1 有真方差（18/20 vs 17/20 到 step 2）但都够不到 step 3。
+# 根因：B2 判据① 只要求 totalSuccessStep>0（有一步成功），并不保证"整链走通"有方差。
+# 于是主判据在多数层上 p=1、CI 宽度 0，会被 §5.2 判成「无显著效应（确定的阴性）」——
+# 而那不是确定的阴性，是**没有可测空间**。必须把这件事量化并报出来。
+#
+# 次要终点 = success_step/(chain_len-1) 的**层加权均值差**（同一套 MH 权重、同一套分层与
+# §5.3 剔除规则），保留 §5.1 的观测单元原文「单个 rep 在单个 (案例,链签名) 上的 success_step」，
+# 只是不做二值化。§5.2 的判定标签仍**只**由主判据决定，次要终点是敏感性分析。
+E="$WORK/e14"
+# chain_len=5 -> 走通需 success_step=4；两臂都够不到，故二值主判据必然退化
+mk_raw "$E" caseP off  S1 5 1 1 2 1     # 深度 .25 .25 .50 .25 -> 均值 0.3125，走通 0/4
+mk_raw "$E" caseP full S1 5 3 3 2 3     # 深度 .75 .75 .50 .75 -> 均值 0.6875，走通 0/4
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 4 \
+        --out "$WORK/14.json" >"$WORK/14.log" 2>&1
+check "退出码 0" "$?" "0"
+near "主判据 RD = 0（两臂走通率都是 0%）" "$(jget "$WORK/14.json" rd)" 0.0 1e-9
+check "主判据标签 = 无显著效应（这正是会被误读成'确定阴性'的情形）" \
+      "$(jget "$WORK/14.json" label)" "无显著效应"
+check "零余量层计数 = 1" "$(jget "$WORK/14.json" n_strata_zero_headroom)" "1"
+has "$WORK/14.log" "零余量" "告警点名了零余量层的存在"
+near "次要终点：深度均值差 = 0.6875 - 0.3125 = 0.375" "$(jget "$WORK/14.json" depth_md)" 0.375 1e-9
+# 手算：两臂样本方差各 0.015625，w=4*4/8=2，Var=4*(0.015625/4+0.015625/4)/4=0.0078125
+near "  其标准误 = √0.0078125 ≈ 0.0883883" "$(jget "$WORK/14.json" depth_se)" 0.0883883 1e-6
+LO=$(jget "$WORK/14.json" depth_ci_low); HI=$(jget "$WORK/14.json" depth_ci_high)
+if python3 -c "import sys;sys.exit(0 if float(sys.argv[1])>0 else 1)" "$LO"; then
+  ok "  95% CI [$LO, $HI] 不含 0（主判据说'没差异'时它仍能看出差异）"
+else bad "  95% CI [$LO, $HI] 不含 0"; fi
+has "$WORK/14.log" "0.3750" "stdout 报出了次要终点的效应量"
+# 次要终点必须复用同一套分层与剔除规则，而不是另算一遍
+check "次要终点用的层数与主判据相同" "$(jget "$WORK/14.json" depth_n_strata)" "1"
+# 反向：两臂深度也相同时，次要终点必须为 0（不是恒正）
+E="$WORK/e14b"
+mk_raw "$E" caseP off  S1 5 3 3 2 3
+mk_raw "$E" caseP full S1 5 3 3 2 3
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 4 --out "$WORK/14b.json" >/dev/null 2>&1
+near "两臂深度相同 -> 次要终点 MD = 0（不是常数）" "$(jget "$WORK/14b.json" depth_md)" 0.0 1e-9
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]
