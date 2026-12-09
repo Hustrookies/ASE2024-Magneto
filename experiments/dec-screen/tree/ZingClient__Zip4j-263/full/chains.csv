@@ -1,4 +1,4 @@
-mode,rep,chain_index,vul_name,chain_len,success_step,fuzz_chain_time_ms
-full,1,0,Zip4j-263,2,1,1197
-full,2,0,Zip4j-263,2,1,1605
-full,3,0,Zip4j-263,2,1,1722
+mode,rep,chain_index,chain_sig,vul_name,chain_len,success_step,fuzz_chain_time_ms
+full,1,0,e19bf1feef169491,Zip4j-263,2,1,1197
+full,2,0,e19bf1feef169491,Zip4j-263,2,1,1605
+full,3,0,e19bf1feef169491,Zip4j-263,2,1,1722

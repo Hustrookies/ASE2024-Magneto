@@ -1,0 +1,423 @@
+#!/usr/bin/env bash
+# B3 验收测试：cmh_analysis.py —— 按 (案例, 链签名) 分层的 Cochran–Mantel–Haenszel 检验。
+#
+# 对应 SPEC2.md §4 B3 验收标准与 §5 全文：
+#   §5.1 观测单元 = 单 rep 在单 (案例, 链签名) 上「该链是否走通」；分层变量 = (案例, **链签名**)
+#        而不是 chain_index；主要分析 = CMH；效应量 = 层加权 RD + 95% CI
+#   §5.2 四类互斥判定标签；只有「证据不足」算未达标
+#   §5.3 某 (案例, 臂) 有效 rep n<18 -> 整体剔除，不得用不等样本量硬凑
+#
+# 为什么用 Simpson 反转当预言机（T-CMH-2）：CMH 的全部意义就是分层。一个把所有数据
+# 粗合并的实现会得到**反号**的 RD 而照样跑通、照样输出一个像样的 p 值。只断言
+# 「p 值在 [0,1]」这类性质是抓不到它的——必须造一个分层与合并结论相反的数据。
+#
+# 为什么单链签名而不是 chain_index：validator 有 6 条 puring 链但只 fuzz 前 2 条，
+# 两臂的第 0 条未必是同一条链（SPEC2 §3.1）。用 index 分层会把不同的链并进同一层。
+#
+# 用法：scripts/tests/test_cmh_analysis.sh
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CMH="$REPO_ROOT/scripts/cmh_analysis.py"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0; FAIL=0
+ok()   { PASS=$((PASS+1)); echo "  ✅ $1"; }
+bad()  { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (期望 [$3] 实得 [$2])"; fi; }
+has()  { if [ -f "$1" ] && grep -q -e "$2" "$1" 2>/dev/null; then ok "$3"; else bad "$3"; fi; }
+noent(){ if [ -e "$1" ]; then bad "$2"; else ok "$2"; fi; }
+# 浮点比较：$1 描述 $2 实得 $3 期望 $4 容差
+near(){ python3 -c "
+import sys
+got, want, tol = float(sys.argv[1]), float(sys.argv[2]), float(sys.argv[3])
+sys.exit(0 if abs(got-want) <= tol else 1)" "$2" "$3" "$4" \
+  && ok "$1" || bad "$1 (期望 $3±$4 实得 $2)"; }
+
+# mk_ev <evidence-dir> <pair> <arm> <chain_sig> <n_reps> <n_success> <chain_len>
+# 追加式：同一 (pair, arm) 可多次调用以叠加多条链。
+mk_ev() {
+  python3 - "$@" <<'PY'
+import csv, sys, pathlib
+ev, pair, arm, sig, n, nsucc, clen = sys.argv[1:8]
+n, nsucc, clen = int(n), int(nsucc), int(clen)
+d = pathlib.Path(ev) / pair / arm
+d.mkdir(parents=True, exist_ok=True)
+f = d / "chains.csv"
+cols = ["mode", "rep", "chain_index", "chain_sig", "vul_name", "chain_len",
+        "success_step", "fuzz_chain_time_ms"]
+new = not f.exists()
+rows = []
+for r in range(1, n + 1):
+    # success_step == chain_len-1 -> 走通（StepFuzzRunner.java:135 的 i 从 1 起，L253 赋值）
+    rows.append({"mode": arm, "rep": r, "chain_index": 0, "chain_sig": sig,
+                 "vul_name": "CVE-X", "chain_len": clen,
+                 "success_step": clen - 1 if r <= nsucc else 0,
+                 "fuzz_chain_time_ms": 100})
+with f.open("a" if not new else "w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=cols)
+    if new:
+        w.writeheader()
+    w.writerows(rows)
+PY
+}
+
+# jq-ish：从 --out 的 JSON 里取一个字段
+jget() { python3 -c "
+import json,sys
+d=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split('.'):
+    d = d[int(k)] if isinstance(d,list) else d.get(k)
+    if d is None: break
+print(d)" "$1" "$2"; }
+
+echo "== 前置 =="
+if [ -f "$CMH" ]; then ok "cmh_analysis.py 存在"; else bad "cmh_analysis.py 存在（脚本未创建）"; fi
+
+echo "== T-CMH-1: 单层时 CMH 退化为该 2x2 表的 Yates 卡方，RD 退化为裸风险差 =="
+# 单层是能用独立公式手算的情形：CMH 的 Σ 只有一项，层加权 RD 的权重约掉。
+# 预言机用另一条代码路径（直接写死 2x2 公式），不复用被测实现的累加器。
+E="$WORK/e1"; mk_ev "$E" caseP off S1 20 5 4; mk_ev "$E" caseP full S1 20 15 4
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 1 \
+        --out "$WORK/1.json" >"$WORK/1.log" 2>&1
+check "单层分析退出码 0" "$?" "0"
+RD=$(jget "$WORK/1.json" rd)
+near "RD = 15/20 - 5/20 = 0.5" "$RD" 0.5 1e-9
+P=$(jget "$WORK/1.json" p_value)
+CHI=$(jget "$WORK/1.json" cmh_chi2)
+# 独立预言机：Yates 校正的 Pearson 卡方
+EXP=$(python3 -c "
+a,b,c,d = 15,5,5,15          # treat 成功/失败, control 成功/失败
+n1,n0 = a+b, c+d; m1,m0 = a+c, b+d; N = n1+n0
+e = n1*m1/N
+v = n1*n0*m1*m0/(N*N*(N-1))
+print(f'{((abs(a-e)-0.5)**2)/v:.10f}')")
+near "CMH 卡方 = 单层 Yates 卡方（独立公式）" "$CHI" "$EXP" 1e-9
+P2=$(python3 -c "import math;print(math.erfc(math.sqrt($EXP/2)))")
+near "p = erfc(sqrt(chi2/2))（χ²₁ 上尾）" "$P" "$P2" 1e-12
+# 手算量级校验：a=15,b=5,c=5,d=15 -> E=10, V=20^4/(40^2*39)=2.5641,
+# χ²=(|15-10|-0.5)²/2.5641=7.898, p=erfc(√3.949)=0.00495。
+# 这条独立于上面两条（那两条验的是公式一致性，这条验的是数值尺度没整体错一个量级）。
+near "p ≈ 0.00495（手算量级）" "$P" 0.00495 5e-5
+check "层数 = 1" "$(jget "$WORK/1.json" n_strata_used)" "1"
+
+echo "== T-CMH-2: 分层真的发生 —— Simpson 反转下 RD 与粗合并反号 =="
+# 构造：两个层各自 RD = +0.10，但样本量交叉倾斜，粗合并后 RD = -0.38。
+# 粗合并（错）: treat (18+8)/100 = 26%, control (1+63)/100 = 64% -> RD = -0.38
+# 分层（对）  : 两层都 +0.10, MH 权重相等 -> RD = +0.10
+# 一个把数据粗合并的实现会得到**负号** RD，照样输出一个像样的 p 值——只有这个用例能抓到。
+E="$WORK/e2"; mk_ev "$E" caseP off S1 10 1 3; mk_ev "$E" caseP full S1 90 18 3
+mk_ev "$E" caseP off S2 90 63 3; mk_ev "$E" caseP full S2 10 8 3
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 1 \
+        --out "$WORK/2.json" >"$WORK/2.log" 2>&1
+# 该用例 CI 宽度 0.35 ≥ 0.15 且 p≥0.05 -> §5.2 第四类「证据不足」-> 退出码 2（设计如此）。
+check "Simpson 用例退出码 2（判定为证据不足，非分析失败）" "$?" "2"
+RD2=$(jget "$WORK/2.json" rd)
+CRUDE=$(python3 -c "print((18+8)/100 - (1+63)/100)")
+near "粗合并 RD = -0.38（这就是分层要避开的错误答案）" "$CRUDE" -0.38 1e-9
+if python3 -c "import sys;sys.exit(0 if float(sys.argv[1])>0 else 1)" "$RD2"; then
+  ok "分层 RD 为正（+$(printf '%.3f' "$RD2")），与粗合并反号 -> 分层确实生效"
+else
+  bad "分层 RD 为正（实得 $RD2；粗合并为 $CRUDE）"
+fi
+near "分层 RD ≈ +0.10（两层各 +0.10、MH 权重相等）" "$RD2" 0.10 1e-9
+check "层数 = 2" "$(jget "$WORK/2.json" n_strata_used)" "2"
+# 反向：把分层变量换成 chain_index 会把 S1/S2 当成同一层（两条链都是 chain_index=0），
+# 于是退化成粗合并。这里验脚本用的是 chain_sig 而不是 chain_index。
+E2I="$WORK/e2i"; mkdir -p "$E2I/caseP/full" "$E2I/caseP/off"
+python3 - "$E" "$E2I" <<'PY'
+import csv, sys, pathlib
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+for arm in ("full", "off"):
+    rows = list(csv.DictReader((src / "caseP" / arm / "chains.csv").open()))
+    for r in rows:
+        r["chain_index"] = 0          # 两条链塌成同一个 index
+    with (dst / "caseP" / arm / "chains.csv").open("w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=rows[0].keys()); w.writeheader(); w.writerows(rows)
+PY
+python3 "$CMH" --evidence "$E2I" --treat full --control off --min-n 1 \
+        --out "$WORK/2i.json" >/dev/null 2>&1
+check "chain_index 全为 0 时层数仍为 2（分层按 chain_sig 而非 index）" \
+      "$(jget "$WORK/2i.json" n_strata_used)" "2"
+near "按 chain_sig 分层的 RD 不受 index 塌陷影响" "$(jget "$WORK/2i.json" rd)" 0.10 1e-9
+
+echo "== T-CMH-3: 二值化口径 success_step == chain_len-1（且只有这一条规则能过）=="
+# 源码依据：步循环 `for (int i = 1; i < methodCallChain.size(); i++)`（StepFuzzRunner.java:135）
+# -> 长度 L 的链有 L-1 步；`setSuccessStepNum(i)`（L253）是**赋值不是累加**，记最后一个成功步的
+# 下标；失败即 break（L258）。故 success_step == L-1 ⟺ 整链走通。
+# 实测 B2 全部 150 条 (rep,链,vul)：本规则与「len(fuzzStepList)==L-1」两条独立推导 150/150 一致。
+#
+# fixture 特意造成「RD 恰好只在正确规则下等于 1.0」：
+#   cB: off success_step=0 (L=5, 未走通) vs full success_step=4 (L=5, 走通)  -> +1
+#   cD: off success_step=1 (L=5, 未走通) vs full success_step=4 (L=5, 走通)  -> +1
+# 若规则误写成 `success_step > 0`：cD 两侧都算成功 -> RD=0，总体 0.5 ≠ 1.0
+# 若规则误写成 `success_step == chain_len`：四处全不算走通 -> RD=0 ≠ 1.0
+mk_raw() {   # mk_raw <evidence> <pair> <arm> <sig> <chain_len> <success_step>...
+  python3 - "$@" <<'PY'
+import csv, sys, pathlib
+ev, pair, arm, sig, clen = sys.argv[1:6]
+clen = int(clen)
+steps = [int(x) for x in sys.argv[6:]]
+d = pathlib.Path(ev) / pair / arm
+d.mkdir(parents=True, exist_ok=True)
+f = d / "chains.csv"
+cols = ["mode", "rep", "chain_index", "chain_sig", "vul_name", "chain_len",
+        "success_step", "fuzz_chain_time_ms"]
+new = not f.exists()
+with f.open("w" if new else "a", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=cols)
+    if new:
+        w.writeheader()
+    for i, ss in enumerate(steps, start=1):
+        w.writerow({"mode": arm, "rep": i, "chain_index": 0, "chain_sig": sig,
+                    "vul_name": "CVE-X", "chain_len": clen, "success_step": ss,
+                    "fuzz_chain_time_ms": 100})
+PY
+}
+E="$WORK/e3"
+mk_raw "$E" cB off SB 5 0 0 0;  mk_raw "$E" cB full SB 5 4 4 4
+mk_raw "$E" cD off SD 5 1 1 1;  mk_raw "$E" cD full SD 5 4 4 4
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 3 \
+        --out "$WORK/3.json" >/dev/null 2>&1
+check "二值化用例退出码 0" "$?" "0"
+near "RD = 1.0（success_step=4/L=5 判走通，0 与 1 判未走通）" "$(jget "$WORK/3.json" rd)" 1.0 1e-9
+# 反向对照：全都不走通时 RD 必须为 0（证明 1.0 不是常数）
+E3B="$WORK/e3b"
+mk_raw "$E3B" cB off SB 5 0 0 0; mk_raw "$E3B" cB full SB 5 3 3 3
+mk_raw "$E3B" cD off SD 5 1 1 1; mk_raw "$E3B" cD full SD 5 3 3 3
+python3 "$CMH" --evidence "$E3B" --treat full --control off --min-n 3 \
+        --out "$WORK/3b.json" >/dev/null 2>&1
+near "两侧都只到 success_step=3/L=5 -> RD = 0.0（不是常数 1.0）" "$(jget "$WORK/3b.json" rd)" 0.0 1e-9
+
+echo "== T-CMH-4: §5.3 缺轮处置 —— n<阈值的 (案例,臂) 整体剔除，不得硬凑 =="
+E="$WORK/e4"
+mk_ev "$E" caseOK off S1 20 5 3;  mk_ev "$E" caseOK full S1 20 15 3
+mk_ev "$E" caseSHORT off S1 20 5 3; mk_ev "$E" caseSHORT full S1 7 6 3   # full 侧 n=7 <18
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 \
+        --out "$WORK/4.json" >"$WORK/4.log" 2>&1
+check "缺轮用例退出码 0（有一个案例仍可用）" "$?" "0"
+check "caseSHORT 被整体剔除：层数 = 1" "$(jget "$WORK/4.json" n_strata_used)" "1"
+check "剔除记录在案（dropped 列表长度 1）" "$(jget "$WORK/4.json" n_dropped_cells)" "1"
+has "$WORK/4.log" "caseSHORT" "告警点名了被剔除的案例"
+has "$WORK/4.log" "n=7" "告警说明了实际轮数（7 < 18）"
+# 剔除后 RD 只由 caseOK 贡献 = 0.5，不是把 7 轮混进去的加权值
+near "剔除后 RD = 0.5（未把 7 轮硬凑进来）" "$(jget "$WORK/4.json" rd)" 0.5 1e-9
+# 两臂都不足 -> 该案例退出，且案例级一致性表分母随之变小
+E="$WORK/e4b"
+mk_ev "$E" caseOK off S1 20 5 3; mk_ev "$E" caseOK full S1 20 15 3
+mk_ev "$E" caseGONE off S1 3 1 3; mk_ev "$E" caseGONE full S1 3 2 3
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 \
+        --out "$WORK/4b.json" >/dev/null 2>&1
+check "案例数 = 1（caseGONE 退出分层）" "$(jget "$WORK/4b.json" n_cases)" "1"
+
+echo "== T-CMH-5: §5.2 四类标签各就各位 =="
+mk5() {   # mk5 <dir> <treat_succ> <control_succ>  5 个案例各 1 层、各 20 轮
+  local D="$1" T="$2" C="$3" i
+  for i in 1 2 3 4 5; do
+    mk_ev "$D" "case$i" off  "S$i" 20 "$C" 3
+    mk_ev "$D" "case$i" full "S$i" 20 "$T" 3
+  done
+}
+E="$WORK/l1"; mk5 "$E" 18 5
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 --out "$WORK/l1.json" >/dev/null 2>&1
+check "强正效应 -> 标签「显著正向」" "$(jget "$WORK/l1.json" label)" "显著正向"
+check "  且退出码 0（达标）" "$?" "0"
+check "  5/5 案例方向一致" "$(jget "$WORK/l1.json" cases_consistent)" "5"
+if python3 -c "import json,sys;sys.exit(0 if json.load(open(sys.argv[1]))['p_value']<0.05 else 1)" "$WORK/l1.json"
+then ok "  p < 0.05"; else bad "  p < 0.05"; fi
+
+E="$WORK/l2"; mk5 "$E" 5 18
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 --out "$WORK/l2.json" >/dev/null 2>&1
+check "强负效应 -> 标签「显著负向」" "$(jget "$WORK/l2.json" label)" "显著负向"
+if python3 -c "import json,sys;sys.exit(0 if json.load(open(sys.argv[1]))['rd']<0 else 1)" "$WORK/l2.json"
+then ok "  RD < 0"; else bad "  RD < 0"; fi
+
+E="$WORK/l3"; mk5 "$E" 1 1
+for i in 1 2 3 4 5; do :; done
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 --out "$WORK/l3.json" >/dev/null 2>&1
+check "零效应 + 窄区间 -> 标签「无显著效应」" "$(jget "$WORK/l3.json" label)" "无显著效应"
+W=$(jget "$WORK/l3.json" ci_width)
+if python3 -c "import sys;sys.exit(0 if float(sys.argv[1])<0.15 else 1)" "$W"
+then ok "  95% CI 宽度 $W < 0.15"; else bad "  95% CI 宽度 $W < 0.15"; fi
+if python3 -c "import json,sys;sys.exit(0 if json.load(open(sys.argv[1]))['p_value']>=0.05 else 1)" "$WORK/l3.json"
+then ok "  p ≥ 0.05"; else bad "  p ≥ 0.05"; fi
+
+E="$WORK/l4"
+python3 "$CMH" --evidence "$WORK/e2" --treat full --control off --min-n 1 \
+        --out "$WORK/l4.json" >/dev/null 2>&1
+check "宽区间 + 不显著 -> 标签「证据不足」" "$(jget "$WORK/l4.json" label)" "证据不足"
+python3 "$CMH" --evidence "$WORK/e2" --treat full --control off --min-n 1 \
+        --out "$WORK/l4b.json" >/dev/null 2>&1
+check "  证据不足 -> 退出码 2（未达标，可被门禁机械判定）" "$?" "2"
+W4=$(jget "$WORK/l4.json" ci_width)
+if python3 -c "import sys;sys.exit(0 if float(sys.argv[1])>=0.15 else 1)" "$W4"
+then ok "  95% CI 宽度 $W4 ≥ 0.15"; else bad "  95% CI 宽度 $W4 ≥ 0.15"; fi
+
+echo "== T-CMH-6: §5.2 的覆盖缺口 —— p<0.05 且 RD>0 但案例方向 <4/5 =="
+# §5.2 声称四类「互斥且穷尽」，但「显著正向」要求 ≥4/5 案例一致，而三、四类都要求 p≥0.05，
+# 于是 p<0.05 ∧ RD>0 ∧ 3/5 一致落不进任何一类。这是 SPEC 的缺口，必须在 PREREG 里裁定，
+# 不能等到看见数据再挑。此处验实现按裁定走：归入「证据不足」（唯一非达标的类）。
+E="$WORK/gap"
+for i in 1 2 3; do mk_ev "$E" "case$i" off "S$i" 20 0 3; mk_ev "$E" "case$i" full "S$i" 20 20 3; done
+for i in 4 5; do mk_ev "$E" "case$i" off "S$i" 20 20 3; mk_ev "$E" "case$i" full "S$i" 20 0 3; done
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 --out "$WORK/gap.json" >"$WORK/gap.log" 2>&1
+RC=$?
+if python3 -c "import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if d['p_value']<0.05 and d['rd']>0 else 1)" "$WORK/gap.json"
+then ok "  前置成立：p<0.05 且 RD>0"; else bad "  前置成立：p<0.05 且 RD>0（用例造错了）"; fi
+check "  案例方向一致数 = 3（<4/5）" "$(jget "$WORK/gap.json" cases_consistent)" "3"
+check "  落入「证据不足」而非「显著正向」" "$(jget "$WORK/gap.json" label)" "证据不足"
+check "  退出码 2（未达标）" "$RC" "2"
+has "$WORK/gap.log" "4/5" "告警说明了是案例一致性门槛未过（而非 p 值）"
+
+echo "== T-CMH-7: 案例级一致性只作描述性报告，不参与检验 =="
+E="$WORK/e7"; mk5 "$E" 18 5
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 \
+        --out "$WORK/7.json" --md "$WORK/7.md" >/dev/null 2>&1
+check "退出码 0" "$?" "0"
+has "$WORK/7.md" "描述性" "MD 里把案例级一致性标注为描述性检查"
+has "$WORK/7.md" "0.0625" "MD 说明了 n=5 时置换检验最小 p=0.0625（为何不能当检验用）"
+check "案例表条数 = 5" "$(jget "$WORK/7.json" n_cases)" "5"
+
+echo "== T-CMH-8: 硬失败 —— 数据不可用时不产出结论 =="
+python3 "$CMH" --evidence "$WORK/nope" --treat full --control off --out "$WORK/8a.json" >/dev/null 2>&1
+RC=$?; if [ "$RC" -eq 1 ]; then ok "evidence 目录不存在 -> rc=1"; else bad "evidence 目录不存在 -> rc=1（实得 $RC）"; fi
+noent "$WORK/8a.json" "  不产出 JSON（半成品结论比没有更危险）"
+E="$WORK/e8b"; mk_ev "$E" caseP off S1 20 5 3; mk_ev "$E" caseP full S1 20 15 3
+python3 "$CMH" --evidence "$E" --treat nosucharm --control off --out "$WORK/8b.json" >"$WORK/8b.log" 2>&1
+RC=$?; if [ "$RC" -eq 1 ]; then ok "未知臂名 -> rc=1"; else bad "未知臂名 -> rc=1（实得 $RC）"; fi
+has "$WORK/8b.log" "nosucharm" "  报错点名了不存在的臂"
+noent "$WORK/8b.json" "  不产出 JSON"
+# 只有一个臂 -> 无从比较
+E="$WORK/e8c"; mk_ev "$E" caseP full S1 20 15 3
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 1 --out "$WORK/8c.json" >"$WORK/8c.log" 2>&1
+RC=$?; if [ "$RC" -eq 1 ]; then ok "控制臂完全缺数据 -> rc=1"; else bad "控制臂完全缺数据 -> rc=1（实得 $RC）"; fi
+if grep -q 'Traceback' "$WORK/8b.log" "$WORK/8c.log" 2>/dev/null; then bad "  报错是校验信息而非 traceback"
+else ok "  报错是校验信息而非 traceback"; fi
+
+echo "== T-CMH-9: chains.csv 缺 chain_sig 列 -> 硬失败（分层变量缺失）=="
+E="$WORK/e9"; mk_ev "$E" caseP off S1 20 5 3; mk_ev "$E" caseP full S1 20 15 3
+python3 - "$E" <<'PY'
+import csv, sys, pathlib
+for arm in ("full", "off"):
+    f = pathlib.Path(sys.argv[1]) / "caseP" / arm / "chains.csv"
+    rows = list(csv.DictReader(f.open()))
+    cols = [c for c in rows[0].keys() if c != "chain_sig"]
+    with f.open("w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
+        w.writeheader(); w.writerows(rows)
+PY
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 1 --out "$WORK/9.json" >"$WORK/9.log" 2>&1
+RC=$?; if [ "$RC" -eq 1 ]; then ok "缺 chain_sig 列 -> rc=1 (rc=$RC)"; else bad "缺 chain_sig 列 -> rc=1（实得 $RC）"; fi
+has "$WORK/9.log" "chain_sig" "  报错点名缺失的列"
+noent "$WORK/9.json" "  不产出 JSON"
+
+echo "== T-CMH-10: 真实数据冒烟 —— B2 的 dec-screen 证据（18 对 × off/full × 3 轮）=="
+REAL="$REPO_ROOT/experiments/dec-screen/tree"
+if [ -d "$REAL" ]; then
+  # B2 每臂只有 3 轮，--min-n 18 会把一切剔光；这里用 --min-n 3 只为验脚本能跑通真实产物。
+  # B2 不是为 CMH 设计的（判据②已把断点率 100% 的对筛掉），此处的 p 值**不是**研究结论。
+  python3 "$CMH" --evidence "$REAL" --treat full --control off --min-n 3 \
+          --out "$WORK/10.json" --md "$WORK/10.md" >"$WORK/10.log" 2>&1
+  RC=$?
+  if [ "$RC" -eq 0 ] || [ "$RC" -eq 2 ]; then ok "真实证据上跑通（rc=$RC）"; else bad "真实证据上跑通（rc=$RC）"; fi
+  [ -s "$WORK/10.json" ] && ok "产出了非空 JSON" || bad "产出了非空 JSON"
+  [ -s "$WORK/10.md" ]   && ok "产出了非空 MD"   || bad "产出了非空 MD"
+  NS=$(jget "$WORK/10.json" n_strata_used)
+  if [ "${NS:-0}" -ge 1 ] 2>/dev/null; then ok "真实数据上层数 = $NS（≥1）"; else bad "真实数据上层数 ≥1（实得 [$NS]）"; fi
+  # 真实链签名是 16 位十六进制，不是 fixture 里的 S1/S2
+  python3 -c "
+import json,re,sys
+d=json.load(open(sys.argv[1]))
+sigs=[s['chain_sig'] for s in d.get('strata',[])]
+assert sigs, '没有层明细'
+assert all(re.fullmatch(r'[0-9a-f]{16}', s) for s in sigs), sigs[:3]
+print('  ✅ 层明细里的 chain_sig 均为 16 位十六进制（与 §3.1 口径一致）')
+" "$WORK/10.json" || bad "层明细里的 chain_sig 均为 16 位十六进制"
+else
+  echo "  （跳过：$REAL 不在）"
+fi
+
+echo "== T-CMH-11: 某层在一臂只有 1 轮 -> 该层退出 CMH 与 RD 并被点名告警 =="
+# 层加权 RD 的方差用无偏二项方差 p·q/(n-1)，n=1 时无定义。把该层同时从点估计与方差里
+# 剔掉是唯一对称的处置：只剔方差会低估不确定性，硬套公式则要么除零要么得到一个假数。
+# 真实数据里这会发生——某条链可能只在某一臂的个别 rep 里出现（full-noinject 是新臂）。
+E="$WORK/e11"
+mk_raw "$E" caseP off  S1 3 0 0 0 0 0     # 5 轮，success_step=0 ≠ L-1=2 -> 全未走通
+mk_raw "$E" caseP full S1 3 2 2 2 2 2     # 5 轮全走通 -> 该层 RD = +1.0
+mk_raw "$E" caseP off  S2 3 2              # 该层 off 侧只有 1 轮 -> 方差无定义，须剔除
+mk_raw "$E" caseP full S2 3 0 0 0 0 0      # 若被误纳入，该层 RD = -1.0，会把总体拉到 0.5
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 1 \
+        --out "$WORK/11.json" >"$WORK/11.log" 2>&1
+check "含 n=1 层时退出码 0（其余层仍可用）" "$?" "0"
+check "n=1 的层被剔除：层数 = 1" "$(jget "$WORK/11.json" n_strata_used)" "1"
+check "剔除计数 = 1" "$(jget "$WORK/11.json" n_strata_dropped_thin)" "1"
+has "$WORK/11.log" "S2" "告警点名了被剔除的链签名"
+# 两层 RD 反号是刻意的：若 S2 被误纳入，MH 权重 2.5 与 0.833 会把总体拉到 +0.5。
+near "RD = +1.0（S2 确已剔除，未把 -1.0 混进来）" "$(jget "$WORK/11.json" rd)" 1.0 1e-9
+
+echo "== T-CMH-12: 报告「被 fuzz 的链子集」是否两臂一致（判据③ 测不到的那层）=="
+# B2 判据③ 比的是 puring **候选池**的集合签名，而 --chains 2 只 fuzz 其中 2 条。
+# 实测 RuoYi（22 条 puring 链）：off 臂 3 轮抽中 3 条不同链、full 臂 2 条，
+# 于是有一条链只在 off 臂出现过。候选池稳定 ≠ 被 fuzz 的子集稳定，
+# 而后者才是两臂真正被比较的对象。这件事必须被**报告出来**，不能靠分层悄悄吸收掉。
+E="$WORK/e12"
+mk_raw "$E" caseP off  S1 3 1 1 1; mk_raw "$E" caseP off S2 3 1        # off 多抽中一条 S2（rep4）
+mk_raw "$E" caseP full S1 3 2 2 2 2                                     # full 四轮都是 S1
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 1 \
+        --out "$WORK/12.json" --md "$WORK/12.md" >"$WORK/12.log" 2>&1
+check "退出码 0" "$?" "0"
+check "caseP 的 off 臂抽中 2 条不同链" "$(jget "$WORK/12.json" chain_selection.0.n_sigs_control)" "2"
+check "caseP 的 full 臂抽中 1 条" "$(jget "$WORK/12.json" chain_selection.0.n_sigs_treat)" "1"
+check "标记为两臂不一致" "$(jget "$WORK/12.json" chain_selection.0.subsets_match)" "False"
+has "$WORK/12.log" "被 fuzz 的链子集" "告警用的是子集不一致的专属措辞（不与薄层告警混淆）"
+has "$WORK/12.log" "caseP" "  且点名了案例"
+has "$WORK/12.log" "S2" "  且点名了只在一臂出现的链签名"
+has "$WORK/12.md" "被 fuzz" "MD 里有被 fuzz 子集稳定性的小节"
+# 一致时不得误报
+E="$WORK/e12b"
+mk_raw "$E" caseQ off  S1 3 1 1 1; mk_raw "$E" caseQ full S1 3 2 2 2
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 1 \
+        --out "$WORK/12b.json" >"$WORK/12b.log" 2>&1
+check "两臂子集一致时 subsets_match=True" "$(jget "$WORK/12b.json" chain_selection.0.subsets_match)" "True"
+if grep -q "只在.*臂出现\|被 fuzz 的链子集.*不一致" "$WORK/12b.log"; then
+  bad "两臂子集一致时不应告警"
+else
+  ok "两臂子集一致时不告警（不是恒定报警）"
+fi
+# 条数相同但链不同 —— §3.1 点名的失效模式（"条数相同不代表是同一条链"）。
+# 只比条数的实现会在这里静默放过，而两臂其实比较的根本不是同一批链。
+E="$WORK/e12c"
+mk_raw "$E" caseR off  S1 3 1 1 1; mk_raw "$E" caseR off  S2 3 1 1
+mk_raw "$E" caseR full S1 3 2 2 2; mk_raw "$E" caseR full S3 3 2 2
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 1 \
+        --out "$WORK/12d.json" >"$WORK/12d.log" 2>&1
+check "两臂各 2 条但集合不同 -> n_sigs 相等" "$(jget "$WORK/12d.json" chain_selection.0.n_sigs_treat)" "2"
+check "  仍必须判为不一致" "$(jget "$WORK/12d.json" chain_selection.0.subsets_match)" "False"
+has "$WORK/12d.log" "被 fuzz 的链子集" "  并给出专属告警"
+check "  仅 treat 独有的链 = S3" "$(jget "$WORK/12d.json" chain_selection.0.only_treat.0)" "S3"
+check "  仅 control 独有的链 = S2" "$(jget "$WORK/12d.json" chain_selection.0.only_control.0)" "S2"
+# 真实数据上必须能算出这个诊断（B2 的 RuoYi 就是已知的不一致案例）
+REAL="$REPO_ROOT/experiments/dec-screen/tree"
+if [ -d "$REAL" ]; then
+  python3 "$CMH" --evidence "$REAL" --treat full --control off --min-n 3 \
+          --out "$WORK/12c.json" >"$WORK/12c.log" 2>&1
+  N_BAD=$(python3 -c "
+import json,sys
+d=json.load(open(sys.argv[1]))
+print(sum(1 for c in d['chain_selection'] if not c['subsets_match']))" "$WORK/12c.json")
+  if [ "${N_BAD:-0}" -ge 1 ]; then
+    ok "真实 B2 数据上检出 ≥1 对子集不一致（已知 RuoYi，实得 $N_BAD）"
+  else
+    bad "真实 B2 数据上应检出 RuoYi 的子集不一致（实得 $N_BAD）"
+  fi
+  python3 -c "
+import sys
+lines=[l for l in open(sys.argv[1]) if '被 fuzz 的链子集' in l and 'RuoYi' in l]
+sys.exit(0 if lines else 1)" "$WORK/12c.log" \
+  && ok "  子集告警点名了 RuoYi" || bad "  子集告警点名了 RuoYi"
+fi
+
+echo
+echo "通过 $PASS / 失败 $FAIL"
+[ "$FAIL" -eq 0 ]
