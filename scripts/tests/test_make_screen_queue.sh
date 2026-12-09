@@ -232,6 +232,48 @@ else
   bad "真实数据集与 screen18.txt 在场"
 fi
 
+echo "== T-SQ-15: --experiment / --spec-ref 可配（B3 的 dec-deep 矩阵不能顶着 dec-screen 的名字）=="
+# 矩阵是**设计**、要入库，而 collect_screen_evidence.py 与 screen_b2.py 都按矩阵判定
+# "该有哪些 (pair,arm)"。若 D3 的矩阵里写着 experiment=dec-screen、spec_ref=§4 B2，
+# 那 experiments/dec-deep.json 就在自我否认：读证据的人无法判断这份矩阵属于哪个阶段。
+gen --dataset "$D" --screen "$SC" --queue "$WORK/q15.tsv" --matrix "$WORK/m15.json" \
+    --arms off --reps 1 --experiment dec-deep --spec-ref "SPEC2.md §4 B3"
+check "带 --experiment 时退出码 0" "$?" "0"
+check "矩阵 experiment = dec-deep" \
+  "$(python3 -c "import json;print(json.load(open('$WORK/m15.json'))['experiment'])")" "dec-deep"
+check "矩阵 spec_ref = SPEC2.md §4 B3" \
+  "$(python3 -c "import json;print(json.load(open('$WORK/m15.json'))['spec_ref'])")" "SPEC2.md §4 B3"
+# 缺省必须保持 B2 的原值，否则已入库的 experiments/dec-screen.json 无法再生成出同样的内容
+gen --dataset "$D" --screen "$SC" --queue "$WORK/q15b.tsv" --matrix "$WORK/m15b.json" \
+    --arms off --reps 1
+check "缺省 experiment 仍为 dec-screen" \
+  "$(python3 -c "import json;print(json.load(open('$WORK/m15b.json'))['experiment'])")" "dec-screen"
+check "缺省 spec_ref 仍为 SPEC2.md §4 B2" \
+  "$(python3 -c "import json;print(json.load(open('$WORK/m15b.json'))['spec_ref'])")" "SPEC2.md §4 B2"
+# 真实数据：deep5.txt × 3 臂 × 20 轮 = 300，且 full-noinject 臂在列
+if [ -f "$REPO_ROOT/dataset/deep5.txt" ]; then
+  gen --dataset "$REPO_ROOT/dataset/dataset_v1.csv" --screen "$REPO_ROOT/dataset/deep5.txt" \
+      --queue "$WORK/q15c.tsv" --matrix "$WORK/m15c.json" \
+      --arms off,full,full-noinject --reps 20 --experiment dec-deep --spec-ref "SPEC2.md §4 B3"
+  check "deep5 × 3 臂 × 20 轮 -> 300 条矩阵条目" \
+    "$(python3 -c "import json;print(len(json.load(open('$WORK/m15c.json'))['reps']))")" "300"
+  check "  队列同为 300 行" "$(grep -c . "$WORK/q15c.tsv")" "300"
+  check "  三臂齐全" \
+    "$(python3 -c "
+import json
+d=json.load(open('$WORK/m15c.json'))
+print(','.join(d['design']['arms']))")" "off,full,full-noinject"
+  check "  full-noinject 臂带 --no-inject-constraints" \
+    "$(grep -c -- "--no-inject-constraints" "$WORK/q15c.tsv")" "100"
+  check "  全部 fuzz_time=60000" \
+    "$(python3 -c "
+import json
+d=json.load(open('$WORK/m15c.json'))
+print(len({r['fuzz_time'] for r in d['reps']}), d['reps'][0]['fuzz_time'])")" "1 60000"
+else
+  echo "  （跳过：dataset/deep5.txt 不在）"
+fi
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]

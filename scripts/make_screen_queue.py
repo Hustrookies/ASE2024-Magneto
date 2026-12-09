@@ -225,6 +225,12 @@ def main():
     ap.add_argument("--retry", default="1")
     ap.add_argument("--timeout", default="2700", help="记进矩阵；batch_runner 的 --timeout 须另行传同值")
     ap.add_argument("--repo-root", dest="repo_root", default=str(root))
+    # 矩阵是**设计**、要入库，读证据的人靠 experiment/spec_ref 判断它属于哪个阶段。
+    # 硬编码成 dec-screen 会让 B3 的 experiments/dec-deep.json 自我否认。
+    ap.add_argument("--experiment", default="dec-screen",
+                    help="写进矩阵的 experiment 字段（B2=dec-screen，B3=dec-deep / dec-budget）")
+    ap.add_argument("--spec-ref", dest="spec_ref", default="SPEC2.md §4 B2",
+                    help="写进矩阵的 spec_ref 字段")
     args = ap.parse_args()
 
     arms = [a.strip() for a in args.arms.split(",") if a.strip()]
@@ -264,8 +270,8 @@ def main():
         return 1
 
     matrix = {
-        "experiment": "dec-screen",
-        "spec_ref": "SPEC2.md §4 B2",
+        "experiment": args.experiment,
+        "spec_ref": args.spec_ref,
         "design": {
             "pairs": len(rows),
             "arms": arms,
