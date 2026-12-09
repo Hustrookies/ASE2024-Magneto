@@ -1,0 +1,6 @@
+jar_sha256 a984d49fc693187664a136fc068494d62dc9732f4c75a0ed729c5c6bfd16a08b
+source_jar_sha256 a984d49fc693187664a136fc068494d62dc9732f4c75a0ed729c5c6bfd16a08b
+source_jar_path Magneto/magneto-engine/target/magneto-engine-1.0.jar
+frozen_jar /root/workspace/bishe/ASE2024-Magneto/runs/b2-screen/frozen.jar
+git_head efc16b14cb6edd2bc808a68ea0d64cc5769db972
+frozen_at 2026-12-09T03:40:41+08:00

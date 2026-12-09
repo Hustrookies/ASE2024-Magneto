@@ -299,6 +299,53 @@ has "$WORK/exc4.md" "chain_sig" "有判据③的实测值"
 NL=$(grep -c '^- ' "$WORK/exc4.md" 2>/dev/null || echo 0)
 if [ "$NL" -ge 2 ]; then ok "两对各有逐条记录（实得 $NL 行）"; else bad "两对各有逐条记录（实得 $NL 行）"; fi
 
+echo "== T-SC-16: --exclude-pair 把该对移出 cohort，批次级判据在剩余对上评估 =="
+# 这是"接受并披露"的编码方式：不是把 --max-bad-reps 从 5 抬到 6 让数字过关，
+# 而是显式声明"这一对不在本次 cohort 里、理由如下"，于是 102/102 全 ok 是真实读数，
+# 且排除理由留在命令行与 excluded.md 两处，谁都改不掉。
+W="$WORK/w16"; O="$WORK/out16"; mkdir -p "$W"
+mk_matrix "$W" pA__CVE-1 pBad__CVE-9
+mk_dataset "$WORK/d16.csv" pA__CVE-1 pBad__CVE-9
+for k in 1 2 3; do
+  mk_rep "$W" pA__CVE-1 off  "$k" 0 2 0 0 A 5
+  mk_rep "$W" pA__CVE-1 full "$k" 0 3 10 4 A 4
+  mk_rep "$W" pBad__CVE-9 off  "$k" 1 0 0 0 A 5    # 确定性失败
+  mk_rep "$W" pBad__CVE-9 full "$k" 1 0 10 4 A 4
+done
+# 不排除时：6 轮里 3 轮失败 > 5？不，这里 bad=6 > 5 -> 应当 rc=1
+python3 "$SC" --workdir "$W" --matrix "$W/dec-screen.json" --dataset "$WORK/d16.csv" \
+  --out-deep "$WORK/deep16a.txt" --out-excluded "$WORK/exc16a.md" --n-deep 1 >"$WORK/16a.log" 2>&1
+RC=$?
+if [ "$RC" -eq 1 ]; then ok "不排除时批次级判据拦住（rc=1）"; else bad "不排除时批次级判据拦住（实际 rc=$RC）"; fi
+python3 "$SC" --workdir "$W" --matrix "$W/dec-screen.json" --dataset "$WORK/d16.csv" \
+  --out-deep "$WORK/deep16.txt" --out-excluded "$WORK/exc16.md" --n-deep 1 \
+  --exclude-pair 'pBad__CVE-9=确定性失败于上游 FuzzContext.getContext 的 assertNotNull' \
+  >"$WORK/16.log" 2>&1
+check "排除后退出码 0" "$?" "0"
+# 剩下的 1 对仍有**两臂**各 3 轮 = 6 轮，故分母是 6 而不是 3
+check "cohort 只剩 1 对，其 6 轮全 ok（被排除对的 6 轮不进分母）" \
+  "$(grep -o 'exit-status=0 的 rep [0-9]*/[0-9]*' "$WORK/16.log" | head -1)" "exit-status=0 的 rep 6/6"
+noent_p() { if grep -q -e "$2" "$1" 2>/dev/null; then bad "$3"; else ok "$3"; fi; }
+noent_p "$WORK/deep16.txt" "pBad__CVE-9" "被排除的对不会进 deep"
+has "$WORK/exc16.md" "pBad__CVE-9" "excluded.md 仍记录了被排除的对"
+has "$WORK/exc16.md" "assertNotNull" "excluded.md 带上了排除理由原文"
+has "$WORK/16.log" "pBad__CVE-9" "筛选日志里点名了排除"
+
+echo "== T-SC-17: 排除一个矩阵里没有的 pair -> 非零退出（拼写错误必须被发现）=="
+python3 "$SC" --workdir "$W" --matrix "$W/dec-screen.json" --dataset "$WORK/d16.csv" \
+  --out-deep "$WORK/deep17.txt" --out-excluded "$WORK/exc17.md" --n-deep 1 \
+  --exclude-pair 'pTypo__CVE-1=理由' >"$WORK/17.log" 2>&1
+RC=$?
+if [ "$RC" -ne 0 ]; then ok "排除不存在的对 -> 非零退出 (rc=$RC)"; else bad "排除不存在的对 -> 非零退出（rc=0）"; fi
+has "$WORK/17.log" "pTypo__CVE-1" "报错点名了那个 id"
+
+echo "== T-SC-18: --exclude-pair 缺少 =理由 -> 非零退出（不留无名排除）=="
+python3 "$SC" --workdir "$W" --matrix "$W/dec-screen.json" --dataset "$WORK/d16.csv" \
+  --out-deep "$WORK/deep18.txt" --out-excluded "$WORK/exc18.md" --n-deep 1 \
+  --exclude-pair 'pBad__CVE-9' >"$WORK/18.log" 2>&1
+RC=$?
+if [ "$RC" -ne 0 ]; then ok "无理由的排除被拒绝 (rc=$RC)"; else bad "无理由的排除被拒绝（rc=0）"; fi
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]

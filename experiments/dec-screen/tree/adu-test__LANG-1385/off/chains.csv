@@ -1,0 +1,4 @@
+mode,rep,chain_index,vul_name,chain_len,success_step,fuzz_chain_time_ms
+off,1,0,LANG-1385,3,2,4913
+off,2,0,LANG-1385,3,0,62742
+off,3,0,LANG-1385,3,0,62470

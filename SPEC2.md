@@ -302,14 +302,24 @@ feedback_category    string    末次诊断的失败类别（未触发则 null�
 4. 聚合 + 三判据筛选 → `dataset/deep5.txt` + `dataset/excluded.md`。
 
 **验收标准：**
-- [ ] `screen18.txt` 18 行全部 `build_status=ok` 且 `chain_stability=stable`；覆盖 **≥8 个不同 `vuln_id`**、**≥3 个不同 `upstream_ga`**、**≥3 种不同 `expected_throwable`**（含 ≥1 个 `None`）、**≥12 个不同 `client_repo`**
-- [ ] 矩阵中 108 个 rep 的 `fuzz_time` 全部为 `60000`，**无一继承脚本默认 20000**
-- [ ] **`exit-status=0` 的 rep ≥103**（失败/缺失 ≤5；>5 触发 §6 R2）；每个成功 rep 有 `output/report.json` 与 `output/llm-calls.txt`
-- [ ] 全批 `run.log` 中 `WARNING: --fuzz-time` 出现次数 = **0**
-- [ ] 全批 jar sha256 一致（B0 校验通过）
-- [ ] 筛出 `deep5.txt` **恰 5 对**，三判据同时满足：①`off` 臂 3 轮中 ≥2 轮 `totalSuccessStep>0` ②断点率 <90% ③**两臂链签名集合相同**
-- [ ] `dataset/excluded.md` 列出被排除的对与**逐条排除理由**（供 B3 披露选择偏倚）
-- [ ] `experiments/cost-ledger.csv` 有记录且未触发暂停
+- [x] `screen18.txt` 18 行全部 `build_status=ok` 且 `chain_stability=stable`；覆盖 **≥8 个不同 `vuln_id`**、**≥3 个不同 `upstream_ga`**、**≥3 种不同 `expected_throwable`**（含 ≥1 个 `None`）、**≥12 个不同 `client_repo`**；*从 62 对候选池贪心最大覆盖选出，实测覆盖 **18 / 17 / 13（含 `None` 1 对）/ 17**，四项配额全部大幅超出。选样**不读任何 fuzz 结果、也不读三方录制结果**（T-SS-8 机械禁止），否则广度筛成了自我实现的预言。选样过程与 44 对未入选清单见 `dataset/screen18-report.md`*
+- [x] 矩阵中 108 个 rep 的 `fuzz_time` 全部为 `60000`，**无一继承脚本默认 20000**；*`experiments/dec-screen.json` 的 108 个条目逐一为 60000。更强的保证是 `make_screen_queue.py` 对 `--fuzz-time < 60000` **拒绝生成**（变异验证：去掉该拒绝则 T-SQ-3 转红），于是"无一继承默认值"不是靠人核对，而是结构上不可能违反*
+- [ ] **`exit-status=0` 的 rep ≥103**（失败/缺失 ≤5；>5 触发 §6 R2）；每个成功 rep 有 `output/report.json` 与 `output/llm-calls.txt` —— **未达标：实得 102/108，6 个失败轮全部是同一对**；*`UltraPlaytime__CVE-2023-34453` 两臂 × 3 轮全部确定性失败于上游 `FuzzContext.getContext(FuzzContext.java:78)` 的 `assertNotNull`：testcase 执行后的 `runStateTable` 里没有该链漏洞方法 `<org.xerial.snappy.BitShuffle: byte[] shuffle(int[])>` 第 0 个参数的状态项，于是在进入任何 fuzz 步骤之前就抛 `AssertionError`。6/6 轮同一栈、两臂完全一致、非资源问题（无 OOM，80—106 s 即退出）、发生在阶段 A/B 均未改动的代码里。**R2 的处置（`--xmx 1500m` 重试）针对 OOM，此处不适用；重跑亦无意义（确定性）**。经朱一丁 12/9 确认按"接受并披露"处置：该对以 `screen_b2.py --exclude-pair '<pair>=<理由>'` **显式移出 cohort**（而非把 `--max-bad-reps` 从 5 抬到 6 让数字过关），cohort 记为 **17 对 / 102 rep，全部 ok**；排除理由同时留在命令行、`dataset/excluded.md` 与本条。该对 `off_success=0/3`，即使留在 cohort 也过不了判据①，故**排除不改变 `deep5.txt` 的组成**。其余部分达标：102 个成功 rep 的 `report.json` 与 `llm-calls.txt` 齐全（`screen_b2.py` 逐个校验）。此条须进论文效度威胁*
+- [x] 全批 `run.log` 中 `WARNING: --fuzz-time` 出现次数 = **0**；*`screen_b2.py` 扫全批 `run.log` 与 `run.log.gz`（含 batch_runner 的外层日志）实测 0 处；出现即非零退出并点名是哪一轮（T-SC-9）*
+- [x] 全批 jar sha256 一致（B0 校验通过）；*`a984d49fc6931876…`，与 B1 同一份冻结 jar（Java 代码自 `f18be25f` 起未改），故 B1 的 `chain_stability` 结论对本批直接有效。batch_runner 收尾的批级递归校验 + `screen_b2.py` 的跨 rep 校验双重通过*
+- [x] 筛出 `deep5.txt` **恰 5 对**，三判据同时满足：①`off` 臂 3 轮中 ≥2 轮 `totalSuccessStep>0` ②断点率 <90% ③**两臂链签名集合相同**；*17 对里 **9 对通过全部三判据**，按与 screen18 相同的最大覆盖口径选出 5 对（`OmegaTester__CVE-2020-13973`、`RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408`、`base-starter__CVE-2022-45688`、`bean-query__CVE-2019-10086`、`elasticsearch-maven-plugin__CVE-2018-1002201`），**5 对在 4 个维度上取值两两不同**（含 1 个 `None`）。另 4 对通过判据但因名额落选（`idworker`、`jerry-core`、`pdf-converter`、`tcpser4j`），B3 需扩样本时可直接取用、无需重跑。判据③ **18 对全部通过***
+- [x] `dataset/excluded.md` 列出被排除的对与**逐条排除理由**（供 B3 披露选择偏倚）；*157 行，18 对逐对给出三判据**实测值**（`off_success=n/3`、`breakpoint_rate=x%（steps/breakpoints）`、`chain_sig` 一致性）+ 通过但落选的对单独标注为"名额限制而非判据不过" + 「跑批后排除」独立段落*
+- [x] `experiments/cost-ledger.csv` 有记录且未触发暂停；*12 条记录，余额 9.44 → **9.26 元**，全程高于 ¥3.5 闸门。实测全批 **176 次 LLM 调用**（102 rep，均值 1.7 次/rep）、花费 **¥0.18**，即约 ¥0.001/次——远低于按 11 月数据估的 ¥4*
+
+**B2 实测补充：**
+
+- **批次实测 3.9 h、108 轮、均值 130 s／轮**（03:40:41—07:35:10），比本 SPEC 估的 ~13 h 快三倍。原因是断点步骤一旦失败即 `break` 整条链（`StepFuzzRunner.java:258`）且 `--retry` 默认 1，实际到达的步骤数远小于链长上界；预估时按"每步都跑满 60 s × 前两条链全部步数"取的是最坏界（实测最坏对 `ninja+ninja-core` 为 16 步 = 16 min）。
+- **磁盘 200 MB／批**，其中 64 MB 是 `frozen.jar`（每 workdir 一份），**单 rep 清理后仅 80 KB**（`clean_run_dir.sh` 删 `.dummy/rt.jar`、gzip `run.log`，`output/` 全留）。原先按 82 MB/轮 × 700 轮 = 58 GB 的估算是**未清理**的上界，§6 R5 全程无虞。
+- **判据③ 是一条有效的预测因子**：B1 在 `--skip-fuzz` 下测得的 `chain_stability=stable`，在真 fuzz 下 18 对**全部**保持两臂 6 轮链签名集合相等。11 月 QLExpress 那类"两臂跑了不同链"的事故没有复现——但那不是运气，是被 B1 的判据挡在了 cohort 之外（`QLExpress__CVE-2019-10086` 本轮 `chain_stability=unstable`，链数 342/126/237）。
+- **跑批前记录的判据②风险被证实（部分）**：`dataset/README.md` 在跑批前写下"18 对里 7 对静态总步数 ≤2，断点率只能取 0/50/100%，判据②在这些对上由量化决定"。实测断点率 = 100% 而不过判据②的正好也是 **7 对**，其中 5 对与预测重合；预测里的 `base-starter`、`pdf-converter` 实测为 **0.0%**（唯一那步不是断点），未预测到的 `Mixmicro…CVE-2021-35516`（9 步）与 `WxJava…CVE-2021-43859` 实测 100%。即：量化效应确实存在且是判据②的主要杀手，但"步数少 → 必然 100%"这个更强的推断不成立。
+- **`--first-rep` 是本批能跑成的前提**：聚合器要求 `rep1..repN` 同级，而 batch_runner 每个 rep 一个独立目录。加了它才能"一次调用 = 一个 rep"，使 3.9 h 的批次可在 rep 粒度续跑；否则分轮调用会各自把 `rep1` 当成全部数据，`summary.json` 永远 n=1，而 B3 的 CMH 直接吃这个 n。变异验证：聚合仍按 `--reps "$REPS"` 时 T4d-11 的 `reps_requested`/`per_rep` 双双变成 1。
+- **r2/r3 的接续是条件式自动的**：r1（36 轮）跑完后由等待器机械判三条——跑满 36 轮、非 ok ≤5（§6 R2 阈值）、0 处 `--fuzz-time` 告警——全过才 `exec` r2/r3。判据写在跑批**之前**（见 `.superpowers` 账本 12/9 条目）。本次 r1 非 ok = 2 ≤ 5，判据通过故自动接续；r2/r3 又添了同对的 4 个失败，合计 6 > 5，最终由 `screen_b2.py` 在筛选阶段拦下（默认阈值下 rc=1），即上面第 3 条验收项的未达标是被机器发现而不是被人看出来的。
+- **脚本测试累计 16 个文件 507 项断言全绿**（实测逐文件求和；B2 新增 5 个文件 186 项：`test_select_screen18` 42、`test_make_screen_queue` 50、`test_screen_b2` 50、`test_collect_evidence` 23、`test_llm_balance` 21）。B2 新增/改动的 6 个脚本共做了 **11 项变异验证，全部被捕获**。其中 `collect_screen_evidence.py` 的第一个变异**首轮未被捕获**，暴露出一个真实测试弱点：断言"失败"时若不同时断言"失败的方式"，实现从"优雅拒绝"退化成"崩溃"是测不出来的（两者 rc 都是 1、报错都含 pair 名）。已补三条断言（不产出半成品输出目录 / 无 Python traceback / 报错含"拒绝归集"）修复后捕获。
 
 ### B3 深度消融 + 生产预算对照（12/14—12/16，300 + 12 轮，~41 h 批次）｜对应计划 D3 + D4
 

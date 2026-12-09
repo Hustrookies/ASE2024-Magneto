@@ -1,0 +1,86 @@
+{
+  "mode": "off",
+  "reps_requested": 3,
+  "reps_completed": 3,
+  "llm_call_counting": {
+    "preferred": "output/llm-calls.txt — 真实 API 请求数，缓存命中不计，所有模式同一口径",
+    "fallback_jsonl": "sum of llm_calls in projection-steps.jsonl (仅 full)",
+    "fallback_log": "occurrences of \"the gpt answer:\" in run.log — 含缓存命中，偏高，不可跨模式比较"
+  },
+  "per_rep": [
+    {
+      "rep": 1,
+      "exit_status": 0,
+      "llm_calls": 2,
+      "llm_source": "llm-calls.txt (real API requests)",
+      "jar_sha256": "a984d49fc693187664a136fc068494d62dc9732f4c75a0ed729c5c6bfd16a08b",
+      "log_gpt_answers": 2,
+      "analysis_time_ms": 94181,
+      "fuzz_time_ms": 17926,
+      "total_success_step": 2
+    },
+    {
+      "rep": 2,
+      "exit_status": 0,
+      "llm_calls": 1,
+      "llm_source": "llm-calls.txt (real API requests)",
+      "jar_sha256": "a984d49fc693187664a136fc068494d62dc9732f4c75a0ed729c5c6bfd16a08b",
+      "log_gpt_answers": 1,
+      "analysis_time_ms": 101461,
+      "fuzz_time_ms": 71618,
+      "total_success_step": 0
+    },
+    {
+      "rep": 3,
+      "exit_status": 0,
+      "llm_calls": 1,
+      "llm_source": "llm-calls.txt (real API requests)",
+      "jar_sha256": "a984d49fc693187664a136fc068494d62dc9732f4c75a0ed729c5c6bfd16a08b",
+      "log_gpt_answers": 1,
+      "analysis_time_ms": 99127,
+      "fuzz_time_ms": 70754,
+      "total_success_step": 0
+    }
+  ],
+  "across_reps": {
+    "total_success_step": {
+      "n": 3,
+      "mean": 0.6666666666666666,
+      "stdev": 1.1547005383792517,
+      "min": 0,
+      "max": 2
+    },
+    "fuzz_time_ms": {
+      "n": 3,
+      "mean": 53432.666666666664,
+      "stdev": 30752.709755944,
+      "min": 17926,
+      "max": 71618
+    },
+    "llm_calls": {
+      "n": 3,
+      "mean": 1.3333333333333333,
+      "stdev": 0.5773502691896257,
+      "min": 1,
+      "max": 2
+    }
+  },
+  "chain_level_pooled": {
+    "_note": "pooled over chains AND reps; stdev is dominated by between-chain variance",
+    "success_step": {
+      "n": 3,
+      "mean": 0.6666666666666666,
+      "stdev": 1.1547005383792517,
+      "min": 0,
+      "max": 2
+    },
+    "fuzz_chain_time_ms": {
+      "n": 3,
+      "mean": 43375.0,
+      "stdev": 33309.346721303315,
+      "min": 4913,
+      "max": 62742
+    }
+  },
+  "projection": null
+}

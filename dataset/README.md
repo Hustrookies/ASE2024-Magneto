@@ -318,6 +318,60 @@ CMH 检验从选样那一刻起就带上了偏倚，且这个偏倚无法事后�
 这段写在跑批之前，是为了让"产出率低"这件事有一个**先于数据**的解释，而不是事后
 找一个听起来合理的理由。
 
+## B2 广度筛结果（12/9）
+
+108 轮（18 对 × off/full × 3）@60 s 实测 **3.9 h**、**¥0.18**（176 次 LLM 调用）、
+**200 MB** 磁盘。逐对判据值见 [excluded.md](excluded.md)，入选的 5 对见
+[deep5.txt](deep5.txt)，聚合产物见 [../experiments/dec-screen/](../experiments/dec-screen/)。
+
+| 判据 | 结果 |
+|---|---|
+| ①`off` 臂 ≥2/3 轮 `totalSuccessStep>0` | 10 对通过 |
+| ②断点率 <90% | 10 对通过（7 对卡在 100%） |
+| ③两臂链签名集合相同 | **18 对全部通过** |
+| 三条同时满足 | **9 对** → 按最大覆盖选 5 对 |
+
+判据③全过是个有意义的结果：B1 在 `--skip-fuzz` 下测得的 `chain_stability=stable`
+在真 fuzz 下依然成立，11 月 QLExpress 那类"两臂跑了不同链"的事故没有复现——
+但那不是运气，是 `QLExpress__CVE-2019-10086` 本轮被判 `unstable`（链数 342/126/237）
+挡在了 cohort 之外。**`chain_stability` 是个有效的预测因子。**
+
+### 上面那段跑批前的预测，兑现了多少
+
+预测「7 对静态总步数 ≤2 → 断点率被量化决定」，实测断点率 = 100% 而卡在判据②的
+**正好也是 7 对**，但只有 5 对与预测重合：
+
+| | 对 |
+|---|---|
+| 预测中且实测 100% | `Mixmicro…CVE-2022-23596`、`Online_Train…`、`PLMCodeTemplate…`、`ZingClient…`、`adu-test…` |
+| 预测中但实测 **0.0%** | `base-starter`、`pdf-converter`（唯一那步不是断点） |
+| 未预测到却实测 100% | `Mixmicro…CVE-2021-35516`（9 步）、`WxJava…CVE-2021-43859`（5 步） |
+
+结论：量化效应确实存在、且是判据②的主要杀手，但「步数少 → 必然 100%」这个更强的
+推断不成立。预测的方向对、强度过头——照原样记录下来，不改写成"预测准确"。
+
+### 一对在跑批后被移出 cohort
+
+`UltraPlaytime__CVE-2023-34453` 两臂 × 3 轮全部确定性失败于上游
+`FuzzContext.getContext(FuzzContext.java:78)` 的 `assertNotNull`——testcase 执行后的
+`runStateTable` 里没有该链漏洞方法 `<org.xerial.snappy.BitShuffle: byte[] shuffle(int[])>`
+第 0 个参数的状态项，于是在进入任何 fuzz 步骤之前就抛 `AssertionError`。
+6/6 轮同一栈、两臂一致、非资源问题、发生在阶段 A/B 均未改动的代码里。
+
+因此本批 `exit-status=0` 的 rep 是 **102/108**，未达 SPEC2 §4 B2 的 ≥103 线
+（失败 6 > 5，字面上触发 §6 R2，但 R2 的处置 `--xmx 1500m` 重试针对 OOM，此处不适用；
+重跑亦无意义）。经朱一丁 12/9 确认按**接受并披露**处置：该对以
+`screen_b2.py --exclude-pair '<pair>=<理由>'` 显式移出 cohort，而不是把 `--max-bad-reps`
+从 5 抬到 6 让数字过关。移出后 cohort 记为 **17 对 / 102 rep 全部 ok**。
+该对 `off_success=0/3`，即使留在 cohort 也过不了判据①，**排除不改变 `deep5.txt` 的组成**。
+
+顺带一条对 B3 有用的观察：`CVE-2023-34453` 有 5 个 testcase、各对应一个不同的
+`shuffle` 重载，而 `VulCallChainFinder` 的 `methodSigTestcaseUnitMap` 是**按方法签名**
+索引的（`VulCallChainFinder.java:40`），所以链拿到的 testcase 列表已按签名过滤过——
+"工具随机挑 testcase 会挑到不匹配的重载"这个直觉是**错的**（同样 5 testcase 的
+`tcpser4j` 6 轮全过即为反证）。真正的失效点是 testcase 执行后压根没记录到那个参数的状态。
+局限 3 的措辞据此收紧，见下。
+
 ## 已知局限
 
 1. **`build_status` 测的是本机的构建环境，不只是工程本身能不能被分析。**
@@ -338,8 +392,36 @@ CMH 检验从选样那一刻起就带上了偏倚，且这个偏倚无法事后�
    `weblaf/modules/core`——实测**全部通过且 stable**，所以那个启发式不是有效的失败预测因子，
    此处只保留实测的通过率差异。）
 3. **9 个漏洞有多个 testcase 而工具随机挑**，见上。
-4. 三方 baseline 的结果是录制值，本文未独立复现，见上。
-5. **`build_status` 的三轮全过／全败意味着本批没有测到偶发性。**
+   B2 之后收紧这条的措辞：`StepFuzzRunner.java:105` 的 `RandomUtil.randomChoose(testcaseUnitList)`
+   确实是无播种随机，但 `testcaseUnitList` 来自 `chain.getTestcaseMap()`，而
+   `VulCallChainFinder.java:40` 的 `methodSigTestcaseUnitMap` 是**按漏洞方法签名**索引的——
+   即链拿到的候选 testcase 已按签名过滤，不会挑到"重载不匹配"的那个
+   （同样 5 个 testcase、5 个不同重载的 `tcpser4j` 6 轮全过即为反证）。
+   所以跨轮不同条件的风险仍然存在（同签名的多个 testcase 之间仍会随机挑），
+   但**不是**"随机挑到不匹配的重载"。原先的措辞把机制说错了，据此更正。
+4. **`build_status=ok` 是在 `--skip-fuzz` 下测的，它只保证"静态分析能跑完"，不保证"这一对能被 fuzz"。**
+   `--skip-fuzz` 根本不会走到 `FuzzContext`，而 B2 实测 `UltraPlaytime__CVE-2023-34453`
+   （B1 记为 `ok` ∧ `stable`）在两臂 6 轮里全部在 `FuzzContext` 构造阶段就抛 `AssertionError`。
+   也就是说 62 对的候选池里可能还藏着别的"静态能过、动态跑不起来"的对，B1 的筛子看不见它们。
+   B2 的 18 对里只撞到 1 对（约 6%），但这个比例是从 18 对估的，置信区间很宽。
+   论文里报告"可用样本量"时必须区分这两层：能静态分析的 70 对 ≠ 能 fuzz 的对数。
+5. 三方 baseline 的结果是录制值，本文未独立复现，见上。
+6. **`build_status` 的三轮全过／全败意味着本批没有测到偶发性。**
    这不等于偶发性不存在——它只说明"能不能构建"是确定的，而链集合的稳定性
    （`chain_stability`）在 8 个能跑通的对上确实不稳定。两者是不同层面的可复现性，
    不要混为一谈。
+7. **跑批会改写版本控制里的 `Magneto/groundtruth/<vuln>/pom.xml`。**
+   `TestcaseRunner.compileTestcaseProject()` 每轮都调 `POMParser.updatePOMFileVersion()`
+   （`POMParser.java:44`—`71`，**写回磁盘**）把该 pom 的依赖版本改成**当前客户端声明的版本**，
+   然后才编译 testcase。这是必需行为——testcase 必须在客户端实际依赖的那个版本上跑，
+   否则漏洞可能根本不在场。B2 的 18 对跑完后有 **7 个 pom 被改**（其余 11 个漏洞的版本
+   本来就和客户端一致）。
+   对结果**没有**影响：批次严格串行，每轮都是"先改版本、再编译、再跑"，
+   所以每一轮用的都是自己客户端的正确版本。
+   但有两点后果必须记住：
+   - **跑完批次要 `git checkout -- Magneto/groundtruth/`**，否则这些运行产物会被当成
+     有意修改提交上去（工具下次运行会自己重新写对，还原没有任何代价）；
+   - 这是一个**跨对共享的可变状态**：若两个客户端对同一个漏洞声明了不同版本，
+     而它们的轮次交错执行，后写的会覆盖先写的。B2/B3 的队列都是"同一对的所有轮次连续排"
+     且批次串行，所以安全——但这是**排序带来的安全，不是设计带来的安全**。
+     1 月做并行化时必须先解决它（每对一份 groundtruth 副本，或加文件锁）。

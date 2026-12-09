@@ -1,0 +1,12 @@
+mode,rep,source,chain_id,vul_name,step,kind,breakpoint,fuzz_skipped,trial_result,upgraded,step_time_ms,llm_calls,complexity,branch,chain_index,success_step_index,consume_time_ms,projection_kind,projection_fuzz_skipped,projection_upgraded,projection_llm_calls
+full,1,projection-jsonl,chain-0,LANG-1385,1,CONDITIONAL_SELECT,True,False,False,False,2581,1,37,1,,,,,,,
+full,1,projection-jsonl,chain-0,LANG-1385,2,COMPLEX_CONSTRUCTION,True,False,False,False,687,1,18,1,,,,,,,
+full,1,report-json,,LANG-1385,,,,,,,,,,,0,0,8,CONDITIONAL_SELECT,False,False,1
+full,1,report-json,,LANG-1385,,,,,,,,,,,0,1,2,COMPLEX_CONSTRUCTION,False,False,1
+full,2,projection-jsonl,chain-0,LANG-1385,1,CONDITIONAL_SELECT,True,False,False,False,3552,1,37,1,,,,,,,
+full,2,projection-jsonl,chain-0,LANG-1385,2,COMPLEX_CONSTRUCTION,True,False,False,False,60696,1,18,1,,,,,,,
+full,2,report-json,,LANG-1385,,,,,,,,,,,0,0,10,CONDITIONAL_SELECT,False,False,1
+full,3,projection-jsonl,chain-0,LANG-1385,1,CONDITIONAL_SELECT,True,False,False,False,2853,1,37,1,,,,,,,
+full,3,projection-jsonl,chain-0,LANG-1385,2,COMPLEX_CONSTRUCTION,True,False,False,False,566,1,18,1,,,,,,,
+full,3,report-json,,LANG-1385,,,,,,,,,,,0,0,8,CONDITIONAL_SELECT,False,False,1
+full,3,report-json,,LANG-1385,,,,,,,,,,,0,1,1,COMPLEX_CONSTRUCTION,False,False,1

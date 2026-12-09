@@ -7,6 +7,7 @@
                [--out-deep dataset/deep5.txt] [--out-excluded dataset/excluded.md]
                [--n-deep 5] [--max-bad-reps 5] [--min-ok-reps N]
                [--min-off-success 2] [--max-breakpoint-rate 0.9] [--no-reaggregate]
+               [--exclude-pair '<pair_id>=<排除理由>']...
 
 退出码：
   0  批次合格且筛出 --n-deep 对
@@ -85,16 +86,30 @@ def reaggregate(mode_dir, mode, reps):
     return json.loads(summary_path.read_text(encoding="utf-8"))
 
 
-def load_summaries(workdir, matrix, reaggregate_flag):
-    """-> {(pair, arm): summary}，并顺带校验每臂的轮数与臂名一致。"""
+def load_summaries(workdir, matrix, reaggregate_flag, exclusions=None):
+    """-> (pairs, arms, reps, {(pair, arm): summary})，并校验每臂的轮数一致。
+
+    exclusions 里的对在**读取任何产物之前**就被移出 cohort：批次级判据（ok 轮数、
+    失败轮数、jar 一致性、产物齐全性）只在剩余对上评估，于是一个已根因定位、
+    确定不可 fuzz 的对不会把整批判成不合格。
+    """
+    exclusions = exclusions or {}
     design = matrix["design"]
     reps = design["reps"]
     first = design.get("first_rep", 1)
     arms = list(design["arms"])
-    pairs = []
+    all_pairs = []
     for entry in matrix["reps"]:
-        if entry["pair_id"] not in pairs:
-            pairs.append(entry["pair_id"])
+        if entry["pair_id"] not in all_pairs:
+            all_pairs.append(entry["pair_id"])
+
+    unknown = sorted(set(exclusions) - set(all_pairs))
+    if unknown:
+        raise BatchError(f"--exclude-pair 点名了矩阵里不存在的对: {unknown}"
+                         f"（拼写错误必须被发现，否则会静默排除掉一个本该参与筛选的对）")
+    pairs = [p for p in all_pairs if p not in exclusions]
+    if not pairs:
+        raise BatchError("所有对都被 --exclude-pair 排除了，没有可筛选的 cohort")
 
     summaries = {}
     for pair in pairs:
@@ -286,7 +301,7 @@ def pick_most_diverse(candidates, rows_by_pair, n):
     return chosen, remaining
 
 
-def write_excluded(path, pairs, details, passed, selected, matrix_rows):
+def write_excluded(path, pairs, details, passed, selected, matrix_rows, exclusions=None):
     lines = [
         "# B2 广度筛的排除记录",
         "",
@@ -303,6 +318,19 @@ def write_excluded(path, pairs, details, passed, selected, matrix_rows):
         f"共 {len(pairs)} 对参与筛选，通过三判据 {len(passed)} 对，入选 {len(selected)} 对。",
         "",
     ]
+    exclusions = exclusions or {}
+    if exclusions:
+        lines += [
+            "## 跑批后排除（未进入三判据筛选）",
+            "",
+            "这些对在批次跑完后被显式移出 cohort，因此**不参与**三判据评估，也不计入批次级",
+            "验收的分母。移出是一次人工干预，故理由必须写在这里，并由 `screen_b2.py",
+            "--exclude-pair` 的命令行参数同时留痕——两处不一致时就无从判断是谁改的、为什么改。",
+            "",
+        ]
+        for pair_id, reason in sorted(exclusions.items()):
+            lines.append(f"- `{pair_id}` —— {reason}")
+        lines.append("")
     for pair in pairs:
         detail = details[pair]
         crit = detail["_criteria"]
@@ -346,7 +374,26 @@ def main():
     ap.add_argument("--max-breakpoint-rate", dest="max_rate", type=float, default=0.9)
     ap.add_argument("--no-reaggregate", dest="reaggregate", action="store_false",
                     help="不重跑聚合器，直接读批次产出的 summary.json（默认重跑并严格校验轮数）")
+    ap.add_argument("--exclude-pair", dest="exclude_pair", action="append", default=[],
+                    metavar="PAIR=理由",
+                    help="跑批后把某对移出 cohort（可重复）。移出后批次级判据只在剩余对上评估，"
+                         "该对与理由一并写进 excluded.md。**必须带理由**：这是「接受并披露」的"
+                         "编码方式，而不是把 --max-bad-reps 抬高让数字过关。")
     args = ap.parse_args()
+
+    exclusions = {}
+    for item in args.exclude_pair:
+        if "=" not in item:
+            print(f"ERROR: --exclude-pair 需为 '<pair_id>=<理由>' 形式，收到: '{item}'。"
+                  f"无名的排除等于把一次人工干预藏进数据里。", file=sys.stderr)
+            return 1
+        pair_id, reason = item.split("=", 1)
+        pair_id, reason = pair_id.strip(), reason.strip()
+        if not pair_id or not reason:
+            print(f"ERROR: --exclude-pair 的 pair_id 与理由都不能为空，收到: '{item}'",
+                  file=sys.stderr)
+            return 1
+        exclusions[pair_id] = reason
 
     workdir = Path(args.workdir)
     matrix_path = Path(args.matrix)
@@ -362,7 +409,7 @@ def main():
 
     try:
         pairs, arms, reps, summaries = load_summaries(
-            workdir, matrix, args.reaggregate)
+            workdir, matrix, args.reaggregate, exclusions)
         ok_reps, total_reps, problems = check_batch(
             workdir, matrix, summaries, pairs, arms, reps,
             args.max_bad_reps, args.min_ok_reps)
@@ -370,6 +417,11 @@ def main():
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    if exclusions:
+        print(f"cohort: 矩阵 {len(exclusions) + len(pairs)} 对，跑批后排除 {len(exclusions)} 对，"
+              f"实际参与筛选 {len(pairs)} 对")
+        for pair_id, reason in sorted(exclusions.items()):
+            print(f"  ⛔ {pair_id} —— {reason}")
     print(f"批次验收: exit-status=0 的 rep {ok_reps}/{total_reps}"
           f"（失败/缺失 {total_reps - ok_reps}，上限 {args.max_bad_reps}）")
     if problems:
@@ -406,7 +458,8 @@ def main():
     out_deep = Path(args.out_deep)
     out_deep.parent.mkdir(parents=True, exist_ok=True)
     out_deep.write_text("\n".join(selected) + ("\n" if selected else ""), encoding="utf-8")
-    write_excluded(Path(args.out_excluded), pairs, details, set(passed), set(selected), matrix_rows)
+    write_excluded(Path(args.out_excluded), pairs, details, set(passed), set(selected),
+                   matrix_rows, exclusions)
     print(f"\n写出 {out_deep}（{len(selected)} 对）与 {args.out_excluded}")
 
     if len(passed) < args.n_deep:
