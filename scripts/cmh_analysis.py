@@ -368,7 +368,11 @@ def chain_selection(obs, cases, treat, control):
     return rows
 
 
-def classify(p_value, rd, ci_width, consistent, n_cases, alpha, width_threshold):
+HEADROOM_LIMIT = 0.5   # 修正案 A2：零余量层占比 ≥50% 时不得判第三类
+
+
+def classify(p_value, rd, ci_width, consistent, n_cases, alpha, width_threshold,
+             zero_headroom_fraction=0.0):
     """§5.2 的四类标签。返回 (标签, 达标?, 备注)。
 
     ── 裁定 1：§5.2 的覆盖缺口 ──
@@ -387,6 +391,15 @@ def classify(p_value, rd, ci_width, consistent, n_cases, alpha, width_threshold)
     严格同号口径由 `cases_consistent_strict` 一并输出；若两者会导致不同标签，
     RESULTS.md 必须写明。
 
+    ── 裁定 6（修正案 A2）：CI 窄不等于"确定的阴性" ──
+    §5.2 第三类「无显著效应」的自陈理由是"区间足够窄，**可排除**有实际意义的效应"。
+    但当零余量层（两臂全走通或全未走通）占比 ≥ HEADROOM_LIMIT 时，CI 变窄的原因是
+    **终点无法变动**而非效应被排除：零余量层的 Vᵢ = n1n0m1m0/(N²(N−1)) 因 m1=0 或 m0=0
+    而恒为 0，对 CMH 的 p 值毫无贡献；可它的 wᵢ = n1n0/N > 0，照样进 RD 的加权并把 CI 拉窄。
+    此时判第三类会得出一个"达标"的确定阴性，而同一份报告又必须说明其实测不出东西——
+    内部矛盾。故改判第四类。
+    实测依据：deep5 五对在 B2 的 off/full 上**全部**处于天花板或地板。
+
     ── 与 §5.1 的一致性 ──
     案例级门槛只能**阻止**一个正向结论、永远不会**制造**一个，所以它不违反 §5.1
     「案例级不作为假设检验」——被禁的是用它去宣布显著，不是用它做保守性刹车。
@@ -402,7 +415,18 @@ def classify(p_value, rd, ci_width, consistent, n_cases, alpha, width_threshold)
                   f"§5.2 的四类在此处不穷尽，按 PREREG 的裁定归入「证据不足」。")
         return LABEL_INSUFFICIENT, False, reason
     if ci_width < width_threshold:
-        return LABEL_NULL, True, None
+        if zero_headroom_fraction < HEADROOM_LIMIT:
+            return LABEL_NULL, True, None
+        # ── 裁定 6（修正案 A2）：CI 窄但零余量层过半 -> 不得判第三类 ──
+        reason = (
+            f"CMH p≥{alpha} 且 RD 的 95% CI 宽度 {ci_width:.4f} < {width_threshold}，"
+            f"但 {zero_headroom_fraction:.0%} 的层在二值终点上**零余量**"
+            f"（两臂全走通或全未走通）。§5.2 第三类的自陈理由是「区间足够窄，"
+            f"**可排除**有实际意义的效应」；而零余量层的 Vᵢ=0、对 CMH 的 p 值毫无贡献，"
+            f"却因 wᵢ=n1ᵢn0ᵢ/Nᵢ>0 照样参与 RD 加权并把 CI 拉窄——"
+            f"CI 窄是**终点无法变动**所致，不是效应被排除，该标签的自陈理由不成立。"
+            f"按 PREREG 修正案 A2 改判「证据不足」。")
+        return LABEL_INSUFFICIENT, False, reason
     return LABEL_INSUFFICIENT, False, None
 
 
@@ -438,8 +462,10 @@ def analyse(evidence, treat, control, min_n, alpha, width_threshold):
     else:
         consistent = sum(1 for c in case_rows if c["rd"] == 0)
         consistent_strict = consistent
+    headroom_fraction = len(zero_headroom) / len(strata)
     label, qualified, gap_note = classify(p_value, rd, ci_high - ci_low, consistent,
-                                          len(cases), alpha, width_threshold)
+                                          len(cases), alpha, width_threshold,
+                                          headroom_fraction)
 
     return {
         "treat": treat, "control": control, "evidence": str(evidence),
@@ -464,6 +490,8 @@ def analyse(evidence, treat, control, min_n, alpha, width_threshold):
                                       "depth_diff")}
                    for s in strata],
         "n_strata_zero_headroom": len(zero_headroom),
+        "zero_headroom_fraction": headroom_fraction,
+        "headroom_limit": HEADROOM_LIMIT,
         "zero_headroom_strata": [{"case": s["case"], "chain_sig": s["chain_sig"],
                                   "n_treat": s["n1"], "n_control": s["n0"],
                                   "all_walked": s["m0"] == 0} for s in zero_headroom],
@@ -517,13 +545,18 @@ def render_markdown(r):
     L.append(f"### 判定：**{r['label']}**"
              f"（{'达标' if r['qualified'] else '未达标'}）")
     L.append("")
-    L.append(f"判据（PREREG 预注册，α={r['alpha']}，CI 宽度阈值={r['ci_width_threshold']}）："
+    L.append(f"判据（PREREG 预注册，α={r['alpha']}，CI 宽度阈值={r['ci_width_threshold']}，"
+             f"零余量层占比阈值={r['headroom_limit']:.0%}）："
              f"p{'<' if r['p_value'] < r['alpha'] else '≥'}α；"
              f"RD={r['rd']:+.4f}{'>' if r['rd'] > 0 else '<' if r['rd'] < 0 else '='}0；"
              f"CI 宽度 {r['ci_width']:.4f}"
              f"{'<' if r['ci_width'] < r['ci_width_threshold'] else '≥'}{r['ci_width_threshold']}；"
              f"案例一致 {r['cases_consistent']}/{r['n_cases']}"
-             f"（门槛 ≥{CASE_CONSISTENCY_FRACTION * r['n_cases']:g}）。")
+             f"（门槛 ≥{CASE_CONSISTENCY_FRACTION * r['n_cases']:g}）；"
+             f"零余量层占比 {r['zero_headroom_fraction']:.0%}"
+             f"（{r['n_strata_zero_headroom']}/{r['n_strata_used']}）"
+             f"{'<' if r['zero_headroom_fraction'] < r['headroom_limit'] else '≥'}"
+             f"{r['headroom_limit']:.0%}。")
     if r["gap_note"]:
         L.append("")
         L.append(f"> **§5.2 覆盖缺口的裁定**：{r['gap_note']}")

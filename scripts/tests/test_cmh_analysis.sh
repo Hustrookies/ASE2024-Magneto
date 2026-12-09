@@ -471,10 +471,11 @@ mk_raw "$E" caseP off  S1 5 1 1 2 1     # 深度 .25 .25 .50 .25 -> 均值 0.312
 mk_raw "$E" caseP full S1 5 3 3 2 3     # 深度 .75 .75 .50 .75 -> 均值 0.6875，走通 0/4
 python3 "$CMH" --evidence "$E" --treat full --control off --min-n 4 \
         --out "$WORK/14.json" >"$WORK/14.log" 2>&1
-check "退出码 0" "$?" "0"
+# A2 之后：该层 100% 零余量，故不得判第三类"确定的阴性"，改判第四类。
+check "退出码 2（未达标）" "$?" "2"
 near "主判据 RD = 0（两臂走通率都是 0%）" "$(jget "$WORK/14.json" rd)" 0.0 1e-9
-check "主判据标签 = 无显著效应（这正是会被误读成'确定阴性'的情形）" \
-      "$(jget "$WORK/14.json" label)" "无显著效应"
+check "主判据标签 = 证据不足（不是会被误读成'确定阴性'的无显著效应）" \
+      "$(jget "$WORK/14.json" label)" "证据不足"
 check "零余量层计数 = 1" "$(jget "$WORK/14.json" n_strata_zero_headroom)" "1"
 has "$WORK/14.log" "零余量" "告警点名了零余量层的存在"
 near "次要终点：深度均值差 = 0.6875 - 0.3125 = 0.375" "$(jget "$WORK/14.json" depth_md)" 0.375 1e-9
@@ -493,6 +494,45 @@ mk_raw "$E" caseP off  S1 5 3 3 2 3
 mk_raw "$E" caseP full S1 5 3 3 2 3
 python3 "$CMH" --evidence "$E" --treat full --control off --min-n 4 --out "$WORK/14b.json" >/dev/null 2>&1
 near "两臂深度相同 -> 次要终点 MD = 0（不是常数）" "$(jget "$WORK/14b.json" depth_md)" 0.0 1e-9
+
+echo "== T-CMH-15: 修正案 A2 —— 零余量层过半时不得判「无显著效应（确定的阴性）」=="
+# §5.2 第三类自己的括注是"区间足够窄，**可排除有实际意义的效应**"。但当半数以上的层
+# 两臂全走通或全未走通时，CI 变窄是因为**终点无法变动**，不是因为效应被排除——
+# 该标签的自陈理由不成立。机制上：零余量层 m1=0 或 m0=0 -> V_i=0，对 CMH 的 p 值
+# **毫无贡献**；但 w_i = n1·n0/N > 0，照样进 RD 的加权并把 CI 拉窄。
+# 若不加这条，B3 会出现"判达标、同一份 RESULTS.md 又说其实测不出来"的内部矛盾。
+E="$WORK/e15"
+# 1 个零余量层（两臂全未走通）+ 2 个有余量但无效应的层 -> 零余量占比 1/3 < 50%
+mk_ev "$E" caseZ off SZ 20 0 3;  mk_ev "$E" caseZ full SZ 20 0 3
+for i in 1 2; do
+  mk_ev "$E" "caseH$i" off  "SH$i" 20 1 3; mk_ev "$E" "caseH$i" full "SH$i" 20 1 3
+done
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 \
+        --out "$WORK/15.json" >"$WORK/15.log" 2>&1
+check "零余量占比 1/3 -> 退出码 0" "$?" "0"
+check "  零余量层数 = 1" "$(jget "$WORK/15.json" n_strata_zero_headroom)" "1"
+W15=$(jget "$WORK/15.json" ci_width)
+if python3 -c "import sys;sys.exit(0 if float(sys.argv[1])<0.15 else 1)" "$W15"
+then ok "  CI 宽度 $W15 < 0.15"; else bad "  CI 宽度 $W15 < 0.15"; fi
+check "  占比 <50% 时仍判「无显著效应」" "$(jget "$WORK/15.json" label)" "无显著效应"
+# 零余量占比 100% -> 必须改判第四类
+E="$WORK/e15b"
+mk_ev "$E" caseZ off SZ 20 0 3; mk_ev "$E" caseZ full SZ 20 0 3
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 \
+        --out "$WORK/15b.json" >"$WORK/15b.log" 2>&1
+RC=$?
+check "零余量占比 100% -> 退出码 2（未达标）" "$RC" "2"
+check "  改判「证据不足」而非「无显著效应」" "$(jget "$WORK/15b.json" label)" "证据不足"
+if python3 -c "import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if d['ci_width']<0.15 else 1)" "$WORK/15b.json"
+then ok "  且这是在 CI 宽度 <0.15 的情况下改判的（不是靠宽度）"; else bad "  CI 宽度应 <0.15"; fi
+has "$WORK/15b.log" "零余量" "改判理由点名了零余量层占比"
+has "$WORK/15b.log" "可排除" "并说明第三类标签的自陈理由为何不成立"
+# 边界：恰好 50% 应判第四类（阈值是"过半"才豁免，即 >=50% 就改判）
+E="$WORK/e15c"
+mk_ev "$E" caseZ off SZ 20 0 3; mk_ev "$E" caseZ full SZ 20 0 3
+mk_ev "$E" caseH off SH 20 1 3; mk_ev "$E" caseH full SH 20 1 3
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 --out "$WORK/15c.json" >/dev/null 2>&1
+check "零余量占比恰 50% -> 判「证据不足」（阈值取 >=50%）" "$(jget "$WORK/15c.json" label)" "证据不足"
 
 echo
 echo "通过 $PASS / 失败 $FAIL"
