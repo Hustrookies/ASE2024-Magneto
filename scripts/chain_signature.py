@@ -55,14 +55,24 @@ def resolve(path):
         f"{path}: 找不到 {PURING_NAME}（既不是该文件本身，其下与 output/ 下也没有）")
 
 
+def hash_methods(methods):
+    """方法签名序列 -> sha256 前 16 位。**全仓唯一的签名口径**。
+
+    聚合器写 chains.csv 的 chain_sig 列也走这里（B3 的 CMH 分层变量）。
+    两处各写一遍 sha256 迟早漂移，而漂移的后果是「同一条链被判成两条」：
+    分层表被切碎、每层的 n 变小、CMH 功效凭空消失，而且不会报错。
+    """
+    digest = hashlib.sha256("\n".join(str(m) for m in methods).encode("utf-8"))
+    return digest.hexdigest()[:SIG_LEN]
+
+
 def chain_sig(entry, source):
     """单条链的签名：方法签名序列的 sha256 前 16 位。"""
     methods = entry.get("chain") if isinstance(entry, dict) else None
     if not isinstance(methods, list):
         raise UnusableInput(
             f"{source}: 某条链缺少 chain 数组或它不是列表，实际为 {type(methods).__name__}")
-    digest = hashlib.sha256("\n".join(str(m) for m in methods).encode("utf-8"))
-    return digest.hexdigest()[:SIG_LEN]
+    return hash_methods(methods)
 
 
 def summarize(path):

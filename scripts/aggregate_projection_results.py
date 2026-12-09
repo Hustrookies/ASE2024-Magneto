@@ -36,6 +36,8 @@ import zlib
 from datetime import datetime
 from pathlib import Path
 
+from chain_signature import hash_methods
+
 GPT_ANSWER_MARKER = "the gpt answer:"
 
 PROJECTION_STEP_MARKER = "[projection-step] "
@@ -87,6 +89,15 @@ class MissingReps(Exception):
     """
 
 
+class MissingChainMethods(Exception):
+    """report.json 的某条链没有可用的 methodCallList。
+
+    链签名是 B3 CMH 的分层变量（SPEC2 §5.1）。签名算不出来时若填空值继续，
+    该链会被归进一个假的层，分层表被切碎、每层 n 变小、功效下降——而且不报错。
+    硬失败：宁可这批数据不能用，也不要一份看起来能用的错分层。
+    """
+
+
 def check_jar_consistency(per_rep):
     """校验各 rep 的 jar-sha256.txt 是否一致。
 
@@ -123,8 +134,8 @@ REPORT_COLUMNS = ["mode", "rep", "source", "chain_index", "vul_name", "success_s
                   "consume_time_ms", "projection_kind", "projection_fuzz_skipped",
                   "projection_upgraded", "projection_llm_calls"]
 
-CHAIN_COLUMNS = ["mode", "rep", "chain_index", "vul_name", "chain_len", "success_step",
-                 "fuzz_chain_time_ms"]
+CHAIN_COLUMNS = ["mode", "rep", "chain_index", "chain_sig", "vul_name", "chain_len",
+                 "success_step", "fuzz_chain_time_ms"]
 
 
 def mean(values):
@@ -343,10 +354,17 @@ def collect(mode_dir, mode, reps, allow_jsonl_fallback=False, allow_partial_reps
             info["total_success_step"] = report.get("totalSuccessStep")
 
             for ci, chain in enumerate(report.get("fuzzChainList") or []):
-                chain_len = len(chain.get("methodCallList") or [])
+                methods = chain.get("methodCallList")
+                if not isinstance(methods, list) or not methods:
+                    raise MissingChainMethods(
+                        f"{out_dir / 'report.json'}: fuzzChainList[{ci}] 的 methodCallList "
+                        f"缺失或为空，无法计算链签名（CMH 的分层变量）")
+                chain_sig = hash_methods(methods)
+                chain_len = len(methods)
                 for vul, res in (chain.get("fuzzResultMap") or {}).items():
                     chain_rows.append({
-                        "mode": mode, "rep": rep, "chain_index": ci, "vul_name": vul,
+                        "mode": mode, "rep": rep, "chain_index": ci, "chain_sig": chain_sig,
+                        "vul_name": vul,
                         "chain_len": chain_len,
                         "success_step": res.get("successStep"),
                         "fuzz_chain_time_ms": res.get("fuzzChainTime"),
@@ -407,7 +425,8 @@ def main():
         step_rows, chain_rows, per_rep = collect(mode_dir, args.mode, args.reps,
                                                  allow_jsonl_fallback=args.allow_jsonl_fallback,
                                                  allow_partial_reps=args.allow_partial_reps)
-    except (MissingAuthoritativeSource, JarMismatch, CorruptRunLog, MissingReps) as exc:
+    except (MissingAuthoritativeSource, JarMismatch, CorruptRunLog, MissingReps,
+            MissingChainMethods) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
