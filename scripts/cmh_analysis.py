@@ -319,12 +319,25 @@ def chain_selection(obs, cases, treat, control):
 def classify(p_value, rd, ci_width, consistent, n_cases, alpha, width_threshold):
     """§5.2 的四类标签。返回 (标签, 达标?, 备注)。
 
-    §5.2 声称四类「互斥且穷尽」，但存在一个覆盖缺口：
-    「显著正向」要求 p<α ∧ RD>0 ∧ ≥4/5 案例一致，而三、四类都要求 p≥α，
-    于是 **p<α ∧ RD>0 ∧ 案例一致性不足** 落不进任何一类。
+    ── 裁定 1：§5.2 的覆盖缺口 ──
+    §5.2 声称四类「互斥且穷尽」，但「显著正向」要求 p<α ∧ RD>0 ∧ ≥4/5 案例一致，
+    而三、四类都要求 p≥α，于是 **p<α ∧ RD>0 ∧ 案例一致性不足** 落不进任何一类。
     裁定（写进 PREREG，不留到看见数据再挑）：归入「证据不足」——它是唯一非达标的类，
     而 CMH 显著却案例方向不一致，正是"合并信号未获案例级佐证"的情形。
-    案例级门槛只能阻止一个正向结论、永远不会制造一个，这与 §5.1 把它降级为描述性并不冲突。
+
+    ── 裁定 2：`consistent` 的口径是"不反号"而非"严格同号" ──
+    传入的 consistent 把 RD=0 的案例计为一致。B2 演练（full vs off，17 案例）显示：
+    总体 RD 显著时"方向一致"只有 3/17，主因不是案例互相矛盾，而是**大量案例 RD 恰为 0**
+    （两臂都全走通或都不走通，即天花板/地板效应）。若把 RD=0 计为不一致，§5.2 的
+    「≥4/5」在存在天花板效应时几乎不可满足，那就正好落进 §5.1 亲自拒绝过的陷阱：
+      「若把它设为'与主检验冲突时以保守者为准'，等于规定任何正向结论都不可达。」
+    裁定后 5 案例下「≥4/5」等价于「至多 1 个案例反号」——仍是真门槛，但不是否决权。
+    严格同号口径由 `cases_consistent_strict` 一并输出；若两者会导致不同标签，
+    RESULTS.md 必须写明。
+
+    ── 与 §5.1 的一致性 ──
+    案例级门槛只能**阻止**一个正向结论、永远不会**制造**一个，所以它不违反 §5.1
+    「案例级不作为假设检验」——被禁的是用它去宣布显著，不是用它做保守性刹车。
     """
     needed = CASE_CONSISTENCY_FRACTION * n_cases
     if p_value < alpha:
@@ -360,13 +373,17 @@ def analyse(evidence, treat, control, min_n, alpha, width_threshold):
     case_rows = case_directions(obs, cases, treat, control)
     selection = chain_selection(obs, cases, treat, control)
 
-    # 「方向一致」= 案例自己的 RD 与总体 RD 同号。零既不算正也不算负。
+    # 「方向一致」的裁定：**只有反号的案例才算不一致**，RD=0（天花板/地板效应）计为一致。
+    # 理由见 classify() 的 docstring 与 PREREG §裁定3；严格同号口径同时输出，两个数字都进报告。
     if rd > 0:
-        consistent = sum(1 for c in case_rows if c["rd"] is not None and c["rd"] > 0)
+        consistent = sum(1 for c in case_rows if c["rd"] is not None and c["rd"] >= 0)
+        consistent_strict = sum(1 for c in case_rows if c["rd"] is not None and c["rd"] > 0)
     elif rd < 0:
-        consistent = sum(1 for c in case_rows if c["rd"] is not None and c["rd"] < 0)
+        consistent = sum(1 for c in case_rows if c["rd"] is not None and c["rd"] <= 0)
+        consistent_strict = sum(1 for c in case_rows if c["rd"] is not None and c["rd"] < 0)
     else:
         consistent = sum(1 for c in case_rows if c["rd"] == 0)
+        consistent_strict = consistent
     label, qualified, gap_note = classify(p_value, rd, ci_high - ci_low, consistent,
                                           len(cases), alpha, width_threshold)
 
@@ -395,7 +412,10 @@ def analyse(evidence, treat, control, min_n, alpha, width_threshold):
         "rd": rd, "se_rd": se, "ci_low": ci_low, "ci_high": ci_high,
         "ci_width": ci_high - ci_low,
         "cases_consistent": consistent,
-        "case_consistency_rule": f"方向与总体 RD 同号的案例数 ≥ {CASE_CONSISTENCY_FRACTION:g}×n_cases",
+        "cases_consistent_strict": consistent_strict,
+        "case_consistency_rule": (
+            f"不与总体 RD 反号的案例数 ≥ {CASE_CONSISTENCY_FRACTION:g}×n_cases"
+            f"（RD=0 计为一致；严格同号口径 = {consistent_strict}，一并报告）"),
         "label": label, "qualified": qualified, "gap_note": gap_note,
         "n_observations": len(obs),
     }
@@ -425,7 +445,9 @@ def render_markdown(r):
     L.append(f"| RD 的标准误 | {r['se_rd']:.4f} |")
     L.append(f"| **RD 的 95% CI** | **[{r['ci_low']:+.4f}, {r['ci_high']:+.4f}]**"
              f"（宽度 {r['ci_width']:.4f}） |")
-    L.append(f"| 案例方向一致 | {r['cases_consistent']}/{r['n_cases']}（描述性） |")
+    L.append(f"| 案例方向一致（不反号口径，判定用） | {r['cases_consistent']}/{r['n_cases']} |")
+    L.append(f"| 案例方向一致（严格同号口径，仅披露） | "
+             f"{r['cases_consistent_strict']}/{r['n_cases']} |")
     L.append("")
     L.append(f"### 判定：**{r['label']}**"
              f"（{'达标' if r['qualified'] else '未达标'}）")
@@ -446,6 +468,11 @@ def render_markdown(r):
     L.append("n=5 时双侧置换检验的最小可达 p 值 = 2/2⁵ = "
              f"**{MIN_PERMUTATION_P_AT_N5}** > 0.05，即无论数据多干净都永远无法显著。"
              "把它当检验用等于规定任何正向结论都不可达，故只作描述性报告（SPEC2 §5.1）。")
+    L.append("")
+    L.append("§5.2 的「≥4/5 案例方向一致」按 PREREG 裁定 2 取**不反号**口径："
+             "RD 恰为 0 的案例（两臂都全走通或都不走通的天花板/地板效应）既不支持也不反对，"
+             "计为一致；只有**反号**案例才算不一致。5 案例下这等价于「至多 1 个案例反号」。"
+             "严格同号口径同时给出，若两者会导致不同标签，正文必须写明。")
     L.append("")
     L.append("| 案例 | n(treat) | n(control) | 走通率(treat) | 走通率(control) | RD | 方向 |")
     L.append("|---|---|---|---|---|---|---|")
@@ -573,7 +600,9 @@ def main():
     print(f"  CMH χ²={r['cmh_chi2']:.4f}  p={r['p_value']:.4g}")
     print(f"  RD={r['rd']:+.4f}  SE={r['se_rd']:.4f}  "
           f"95% CI=[{r['ci_low']:+.4f}, {r['ci_high']:+.4f}]  宽度={r['ci_width']:.4f}")
-    print(f"  案例方向一致 {r['cases_consistent']}/{r['n_cases']}（描述性）")
+    print(f"  案例方向一致 {r['cases_consistent']}/{r['n_cases']}"
+          f"（不反号口径，描述性；严格同号口径 cases_consistent_strict="
+          f"{r['cases_consistent_strict']}）")
     print(f"  判定：{r['label']}（{'达标' if r['qualified'] else '未达标'}）")
     return 0 if r["qualified"] else 2
 

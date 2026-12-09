@@ -418,6 +418,40 @@ sys.exit(0 if lines else 1)" "$WORK/12c.log" \
   && ok "  子集告警点名了 RuoYi" || bad "  子集告警点名了 RuoYi"
 fi
 
+echo "== T-CMH-13: RD 恰为 0 的案例算「不反对」，不算「反对」（§5.1 与 §5.2 的张力裁定）=="
+# 为什么要专门钉这条：B2 演练（full vs off，17 案例）里总体 RD 显著为负，但"方向一致"只有
+# 3/17 —— 主因不是案例互相矛盾，而是**大量案例 RD 恰为 0**（两臂都全走通或都不走通，
+# 即天花板/地板效应）。若把 RD=0 计为"不一致"，§5.2 的「≥4/5 案例方向一致」在存在
+# 天花板效应时几乎不可能满足，那就正好落进 §5.1 亲自拒绝过的陷阱：
+#   「若把它设为'与主检验冲突时以保守者为准'，等于规定任何正向结论都不可达。」
+# 裁定：**只有反号的案例才算不一致**；RD=0 的案例既不支持也不反对。
+# 于是 5 案例下「≥4/5」等价于「至多 1 个案例反号」——是个真门槛，但不是否决权。
+# 同时把严格口径（只数同号、不含 0）一并输出，两种数字都进 RESULTS.md，
+# 若二者会导致不同标签，必须在正文写明。
+E="$WORK/e13"
+for i in 1 2 3 4; do
+  mk_ev "$E" "case$i" off  "S$i" 20 10 3     # 两臂各 10/20 -> 该案例 RD = 0
+  mk_ev "$E" "case$i" full "S$i" 20 10 3
+done
+mk_ev "$E" case5 off  S5 20 0 3              # 唯一有信息的案例：0/20 vs 20/20
+mk_ev "$E" case5 full S5 20 20 3
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 \
+        --out "$WORK/13.json" >"$WORK/13.log" 2>&1
+check "天花板效应 fixture 退出码 0（达标）" "$?" "0"
+if python3 -c "import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if d['p_value']<0.05 and d['rd']>0 else 1)" "$WORK/13.json"
+then ok "  前置成立：p<0.05 且 RD>0"; else bad "  前置成立：p<0.05 且 RD>0（fixture 造错了）"; fi
+check "  反号案例数 = 0 -> 一致数(裁定口径) = 5" "$(jget "$WORK/13.json" cases_consistent)" "5"
+check "  严格口径(只数同号、不含0) = 1，且被如实输出" "$(jget "$WORK/13.json" cases_consistent_strict)" "1"
+check "  标签 = 显著正向" "$(jget "$WORK/13.json" label)" "显著正向"
+has "$WORK/13.log" "cases_consistent_strict" "stdout 同时给出两种口径（不藏严格数字）"
+# 反例：真有两个案例反号时，裁定口径必须拦住「显著正向」
+E="$WORK/e13b"
+for i in 1 2 3; do mk_ev "$E" "case$i" off "S$i" 20 0 3; mk_ev "$E" "case$i" full "S$i" 20 20 3; done
+for i in 4 5; do mk_ev "$E" "case$i" off "S$i" 20 20 3; mk_ev "$E" "case$i" full "S$i" 20 0 3; done
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 --out "$WORK/13b.json" >/dev/null 2>&1
+check "2 个案例反号 -> 一致数 = 3（<4/5 门槛 4.0）" "$(jget "$WORK/13b.json" cases_consistent)" "3"
+check "  故不判「显著正向」（落 §5.2 缺口 -> 证据不足）" "$(jget "$WORK/13b.json" label)" "证据不足"
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]
