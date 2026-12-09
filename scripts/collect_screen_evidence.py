@@ -36,10 +36,46 @@ ROOT_FILES_REQUIRED = ("status.tsv", "MANIFEST")
 ROOT_FILES_OPTIONAL = ("cost-ledger.csv",)
 
 THREE_WAY_DISCLOSURE = (
-    "本目录的 off / full 两臂数字均为**本文实测**；与之对比的 Vesta 与 Mimicry (Transfer) "
+    "本目录的 {arms}数字均为**本文实测**；与之对比的 Vesta 与 Mimicry (Transfer) "
     "是**仓库录制结果，本文未独立复现**。任何跨系统对比都必须带着这条披露一起给出，"
     "口径详见 [dataset/README.md](../../dataset/README.md)。"
 )
+
+# 各阶段共用的只有两处**机制**：完整性闸门（矩阵里每个 (pair,arm) 都要有 summary.json）
+# 与"只归集可聚合产物"的策略。INDEX.md 的文案是阶段专属的——把 B2 的文案拿去归集 D3，
+# 会得到一份自我否认的索引：目录叫 experiments/dec-deep/，里面却写着"B2 广度筛""来源
+# dataset/screen18.txt"。读证据的人据此判断这份目录属于哪个阶段，写错等于误导。
+EXPERIMENT_PROFILES = {
+    "dec-screen": {
+        "title": "B2 广度筛证据目录",
+        "cohort": "对数: {n}（来源 `dataset/screen18.txt`，选样规则见 "
+                  "`dataset/screen18-report.md`）",
+        "budget": "**fuzz_time: {ft} ms**（60 s 逐步骤预算；本月结论的前提，"
+                  "见 SPEC2 §5.4——11 月的 20—40 s 预算被工具自己判定为不具判别力）",
+        "tail": "筛选结论见 [`dataset/excluded.md`](../../dataset/excluded.md)，"
+                "入选的深度消融案例见 [`dataset/deep5.txt`](../../dataset/deep5.txt)。",
+    },
+    "dec-deep": {
+        "title": "B3 深度消融（D3）证据目录",
+        "cohort": "案例数: {n}（来源 [`dataset/deep5.txt`](../../dataset/deep5.txt)，"
+                  "由 B2 三判据 + 最大覆盖筛出，落选与排除理由见 "
+                  "[`dataset/excluded.md`](../../dataset/excluded.md)）",
+        "budget": "**fuzz_time: {ft} ms**（60 s 逐步骤预算，与 B2 同口径；"
+                  "为什么不沿用 11 月的 20—40 s 见 SPEC2 §5.4）",
+        "tail": "判定规则见 [`PREREG.md`](PREREG.md)（**跑批前已 commit、事后不得修改**），"
+                "统计结果见 `RESULTS.md`。分析命令固定在 PREREG.md §10。",
+    },
+    "dec-budget": {
+        "title": "B3 生产预算对照（D4）证据目录",
+        "cohort": "案例数: {n}（来源 [`dataset/budget3.txt`](../../dataset/budget3.txt)，"
+                  "选择依据见 [`../dec-deep/PREREG.md`](../dec-deep/PREREG.md) §1.2："
+                  "只有 60 s 预算真的卡住的对，把预算放大 10 倍才可能改变结果）",
+        "budget": "**fuzz_time: {ft} ms**（生产预算对照；`--chains 1`、硬 timeout 45 min）",
+        "tail": "**n=12 不具任何假设检验功效，仅方向性检查**，不得据此做显著性声称；"
+                "四项指标（`totalTime` / `analysisTime` / `fuzzTime` / LLM 请求数）"
+                "的均值 ± 标准差见 `RESULTS.md`。",
+    },
+}
 
 
 class CollectError(Exception):
@@ -107,11 +143,15 @@ def collect(workdir, matrix, out):
     return pairs, arms, design, copied
 
 
-def write_index(out, pairs, arms, design, copied, workdir):
+CN_NUM = {2: "两", 3: "三", 4: "四"}
+
+
+def write_index(out, pairs, arms, design, copied, workdir, profile, experiment):
     jar_sha = manifest_field(workdir / "MANIFEST", "jar_sha256")
     git_head = manifest_field(workdir / "MANIFEST", "git_head")
+    arms_word = f"{' / '.join(arms)} {CN_NUM.get(len(arms), len(arms))}臂"
     lines = [
-        "# B2 广度筛证据目录",
+        f"# {profile['title']}",
         "",
         "由 `scripts/collect_screen_evidence.py` 从批跑根目录归集，**只含聚合产物**：",
         "rep 级原始产物（report.html / projection.json / gpt-cache.json 等）与 64 MB 的",
@@ -125,19 +165,18 @@ def write_index(out, pairs, arms, design, copied, workdir):
         "",
         "## 实验设计",
         "",
-        f"- 对数: {len(pairs)}（来源 `dataset/screen18.txt`，选样规则见 `dataset/screen18-report.md`）",
+        f"- {profile['cohort'].format(n=len(pairs))}",
         f"- 臂: {', '.join(arms)}",
         f"- 每对每臂轮数: {design.get('reps')}",
         f"- 总轮数: {design.get('total_reps')}",
-        f"- **fuzz_time: {design.get('fuzz_time')} ms**（60 s 逐步骤预算；本月结论的前提，"
-        f"见 SPEC2 §5.4——11 月的 20—40 s 预算被工具自己判定为不具判别力）",
+        f"- {profile['budget'].format(ft=design.get('fuzz_time'))}",
         f"- chains: {design.get('chains')}   retry: {design.get('retry')}   "
         f"timeout: {design.get('timeout_s')} s",
-        f"- 完整参数矩阵: [`../dec-screen.json`](../dec-screen.json)",
+        f"- 完整参数矩阵: [`../{experiment}.json`](../{experiment}.json)",
         "",
         "## 数据口径",
         "",
-        THREE_WAY_DISCLOSURE,
+        THREE_WAY_DISCLOSURE.format(arms=arms_word),
         "",
         "## 内容",
         "",
@@ -146,12 +185,11 @@ def write_index(out, pairs, arms, design, copied, workdir):
         "| `status.tsv` | 逐 rep 的状态与耗时（batch_runner 产出） |",
         "| `MANIFEST` | jar sha256 + git head + 冻结时刻 |",
         "| `cost-ledger.csv` | 烧钱闸门台账（余额读数与阈值） |",
-        "| `tree/<pair>/<arm>/summary.json` | 该臂的聚合指标，**三判据的直接输入** |",
+        "| `tree/<pair>/<arm>/summary.json` | 该臂的聚合指标 |",
         "| `tree/<pair>/<arm>/steps.csv` | 步骤级明细 |",
-        "| `tree/<pair>/<arm>/chains.csv` | 链级明细 |",
+        "| `tree/<pair>/<arm>/chains.csv` | 链级明细（含 `chain_sig`，即 CMH 的分层变量） |",
         "",
-        f"共归集 {copied} 个文件。筛选结论见 [`dataset/excluded.md`](../../dataset/excluded.md)，",
-        f"入选的深度消融案例见 [`dataset/deep5.txt`](../../dataset/deep5.txt)。",
+        f"共归集 {copied} 个文件。{profile['tail']}",
         "",
     ]
     (out / "INDEX.md").write_text("\n".join(lines), encoding="utf-8")
@@ -162,7 +200,14 @@ def main():
     ap.add_argument("--workdir", required=True, help="batch_runner 的实验根目录")
     ap.add_argument("--matrix", required=True, help="make_screen_queue.py 产出的参数矩阵 JSON")
     ap.add_argument("--out", required=True, help="证据目录输出路径")
+    ap.add_argument("--experiment", default="dec-screen",
+                    choices=sorted(EXPERIMENT_PROFILES),
+                    help="决定 INDEX.md 的文案属于哪个阶段（缺省 dec-screen，即 B2）")
     args = ap.parse_args()
+
+    # 剖面校验必须在 collect() 之前：未知剖面若等到写完文件才炸，
+    # 就会留下一个顶着错误索引的证据目录，而它看起来是完整的。
+    profile = EXPERIMENT_PROFILES[args.experiment]
 
     workdir = Path(args.workdir)
     matrix_path = Path(args.matrix)
@@ -185,7 +230,7 @@ def main():
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    write_index(out, pairs, arms, design, copied, workdir)
+    write_index(out, pairs, arms, design, copied, workdir, profile, args.experiment)
     print(f"归集 {copied} 个文件到 {out}"
           f"（{len(pairs)} 对 × {len(arms)} 臂 × {len(ARM_FILES)} 份聚合产物 + 批次溯源）")
     print(f"  jar sha256: {manifest_field(workdir / 'MANIFEST', 'jar_sha256')[:16]}…"

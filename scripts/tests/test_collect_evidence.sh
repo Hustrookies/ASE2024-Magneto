@@ -110,6 +110,55 @@ RC=$?; if [ "$RC" -ne 0 ]; then ok "workdir 缺失 (rc=$RC)"; else bad "workdir 
 python3 "$CE" --workdir "$W" --matrix "$WORK/nope.json" --out "$WORK/o5b" >/dev/null 2>&1
 RC=$?; if [ "$RC" -ne 0 ]; then ok "矩阵缺失 (rc=$RC)"; else bad "矩阵缺失 -> 非零退出（rc=0）"; fi
 
+echo "== T-CE-6: --experiment 剖面 —— 索引文案必须属于该阶段，不得自我否认 =="
+# 收集器的价值在两处：完整性闸门（矩阵里每个 (pair,arm) 都要有 summary.json）与
+# "只归集可聚合产物"的策略。这两处与阶段无关，可以复用。
+# 但 INDEX.md 的文案是 B2 专属的（标题、选样来源、指向 excluded.md 的交叉引用、
+# "60 s 是本月结论的前提"）。直接拿去归集 D3 会得到一份**自我否认**的索引：
+# 目录叫 experiments/dec-deep/，里面却写着"B2 广度筛""来源 dataset/screen18.txt"。
+W="$WORK/w6"; O="$WORK/out6"; mk_batch "$W" pA__CVE-1
+python3 "$CE" --workdir "$W" --matrix "$W/matrix.json" --out "$O" --experiment dec-deep >/dev/null 2>&1
+check "--experiment dec-deep 退出码 0" "$?" "0"
+has "$O/INDEX.md" "深度消融" "索引标题属于 B3 深度消融"
+# 文件不存在时必须判失败：`[ -f ] && grep -q` 在文件缺失时短路成 false，
+# 断言会空过——B2 就因为这个把"报错方式是校验信息"验成了假绿。
+nohas(){ if [ ! -f "$1" ]; then bad "$3（文件 $1 不存在，断言无意义）"
+         elif grep -q -e "$2" "$1" 2>/dev/null; then bad "$3"; else ok "$3"; fi; }
+nohas "$O/INDEX.md" "screen18" "不再声称选样来源是 screen18.txt"
+nohas "$O/INDEX.md" "广度筛" "不再自称 B2 广度筛"
+has "$O/INDEX.md" "deep5" "改为指向 deep5.txt"
+has "$O/INDEX.md" "PREREG" "指向 PREREG.md（判定规则是预注册的）"
+# 缺省必须保持 B2 原文案，否则已入库的 experiments/dec-screen/INDEX.md 无法再逐字重生成
+O2="$WORK/out6b"
+python3 "$CE" --workdir "$W" --matrix "$W/matrix.json" --out "$O2" >/dev/null 2>&1
+has "$O2/INDEX.md" "广度筛" "缺省仍是 B2 广度筛文案"
+has "$O2/INDEX.md" "screen18" "  且仍指向 screen18.txt"
+
+echo "== T-CE-7: 未知 --experiment -> 非零退出（不得静默退回缺省文案）=="
+python3 "$CE" --workdir "$W" --matrix "$W/matrix.json" --out "$WORK/out7" \
+        --experiment dec-nope >/dev/null 2>&1
+RC=$?; if [ "$RC" -ne 0 ]; then ok "未知剖面 -> 非零退出 (rc=$RC)"; else bad "未知剖面 -> 非零退出（rc=0）"; fi
+noent "$WORK/out7" "  且不产出目录"
+
+echo "== T-CE-8: dec-budget 剖面不得沿用「60 s 是本月结论的前提」这句话 =="
+# D4 用的是 600 s 生产预算；把 B2 那句"60 s 是本月结论的前提、20—40 s 被判定为不具判别力"
+# 原样搬到 600 s 的目录里，会让读者以为该目录也是 60 s 跑的。
+W8="$WORK/w8"; O8="$WORK/out8"; mk_batch "$W8" pA__CVE-1
+python3 - "$W8/matrix.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["design"]["fuzz_time"] = 600000
+for r in d["reps"]:
+    r["fuzz_time"] = 600000
+json.dump(d, open(sys.argv[1], "w"), indent=2, ensure_ascii=False)
+PY
+python3 "$CE" --workdir "$W8" --matrix "$W8/matrix.json" --out "$O8" --experiment dec-budget >/dev/null 2>&1
+check "dec-budget 剖面退出码 0" "$?" "0"
+has "$O8/INDEX.md" "600000" "索引记的是 600000 ms"
+nohas "$O8/INDEX.md" "本月结论的前提" "不再声称 60 s 是本月结论的前提"
+has "$O8/INDEX.md" "生产预算" "改称生产预算对照"
+has "$O8/INDEX.md" "budget3" "指向 budget3.txt"
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -31,9 +31,8 @@ rep 级原始产物（report.html / projection.json / gpt-cache.json 等）与 6
 | `status.tsv` | 逐 rep 的状态与耗时（batch_runner 产出） |
 | `MANIFEST` | jar sha256 + git head + 冻结时刻 |
 | `cost-ledger.csv` | 烧钱闸门台账（余额读数与阈值） |
-| `tree/<pair>/<arm>/summary.json` | 该臂的聚合指标，**三判据的直接输入** |
+| `tree/<pair>/<arm>/summary.json` | 该臂的聚合指标 |
 | `tree/<pair>/<arm>/steps.csv` | 步骤级明细 |
-| `tree/<pair>/<arm>/chains.csv` | 链级明细 |
+| `tree/<pair>/<arm>/chains.csv` | 链级明细（含 `chain_sig`，即 CMH 的分层变量） |
 
-共归集 111 个文件。筛选结论见 [`dataset/excluded.md`](../../dataset/excluded.md)，
-入选的深度消融案例见 [`dataset/deep5.txt`](../../dataset/deep5.txt)。
+共归集 111 个文件。筛选结论见 [`dataset/excluded.md`](../../dataset/excluded.md)，入选的深度消融案例见 [`dataset/deep5.txt`](../../dataset/deep5.txt)。
