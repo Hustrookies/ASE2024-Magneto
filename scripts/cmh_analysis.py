@@ -225,7 +225,7 @@ def build_strata(obs, treat, control):
         cell["m0"] = cell["b"] + cell["d"]
         # 「零余量」= 二值终点在该层根本没有可测空间：两臂全走通或两臂全未走通。
         # 这类层对 CMH 贡献权重却不贡献信号，会把合并 RD 往 0 拉，并使 CI 变窄——
-        # 于是 §5.2 的「无显著效应（确定的阴性）」可能是**测不出来**而不是真的没有效应。
+        # 于是 SPEC2 §5.2 的「无显著效应（确定的阴性）」可能是**测不出来**而不是真的没有效应。
         cell["zero_headroom"] = (cell["m1"] == 0 or cell["m0"] == 0)
         if n1 < 2 or n0 < 2:
             thin.append(cell)
@@ -411,8 +411,8 @@ def classify(p_value, rd, ci_width, consistent, n_cases, alpha, width_threshold,
         if rd < 0:
             return LABEL_NEGATIVE, True, None
         reason = (f"CMH p={p_value:.4g} < {alpha} 且 RD={rd:+.4g} > 0，但案例方向一致数 "
-                  f"{consistent}/{n_cases} 未达 §5.2 要求的 ≥{needed:g}（即 ≥4/5）。"
-                  f"§5.2 的四类在此处不穷尽，按 PREREG 的裁定归入「证据不足」。")
+                  f"{consistent}/{n_cases} 未达 SPEC2 §5.2 要求的 ≥{needed:g}（即 ≥4/5）。"
+                  f"SPEC2 §5.2 的四类在此处不穷尽，按 PREREG 的裁定归入「证据不足」。")
         return LABEL_INSUFFICIENT, False, reason
     if ci_width < width_threshold:
         if zero_headroom_fraction < HEADROOM_LIMIT:
@@ -421,7 +421,7 @@ def classify(p_value, rd, ci_width, consistent, n_cases, alpha, width_threshold,
         reason = (
             f"CMH p≥{alpha} 且 RD 的 95% CI 宽度 {ci_width:.4f} < {width_threshold}，"
             f"但 {zero_headroom_fraction:.0%} 的层在二值终点上**零余量**"
-            f"（两臂全走通或全未走通）。§5.2 第三类的自陈理由是「区间足够窄，"
+            f"（两臂全走通或全未走通）。SPEC2 §5.2 第三类的自陈理由是「区间足够窄，"
             f"**可排除**有实际意义的效应」；而零余量层的 Vᵢ=0、对 CMH 的 p 值毫无贡献，"
             f"却因 wᵢ=n1ᵢn0ᵢ/Nᵢ>0 照样参与 RD 加权并把 CI 拉窄——"
             f"CI 窄是**终点无法变动**所致，不是效应被排除，该标签的自陈理由不成立。"
@@ -559,12 +559,12 @@ def render_markdown(r):
              f"{r['headroom_limit']:.0%}。")
     if r["gap_note"]:
         L.append("")
-        L.append(f"> **§5.2 覆盖缺口的裁定**：{r['gap_note']}")
+        L.append(f"> **SPEC2 §5.2 覆盖缺口的裁定**：{r['gap_note']}")
     L.append("")
     L.append("### 连续性次要终点：归一化深度（敏感性分析，**不参与判定**）")
     L.append("")
     L.append(f"终点定义：`{r['depth_endpoint']}`，即该 rep 在该链上走完了全部步骤的多大比例。"
-             "用与主判据**完全相同**的分层、MH 权重与 §5.3 剔除规则，只是不做二值化。")
+             "用与主判据**完全相同**的分层、MH 权重与 SPEC2 §5.3 剔除规则，只是不做二值化。")
     L.append("")
     L.append("| 量 | 值 |")
     L.append("|---|---|")
@@ -576,7 +576,7 @@ def render_markdown(r):
     L.append("")
     L.append(f"**为什么必须有这一栏**：{r['n_strata_zero_headroom']}/{r['n_strata_used']} "
              "个层在二值终点上**零余量**（两臂全走通或全未走通）。这些层对 CMH 贡献权重却"
-             "不贡献信号，会把合并 RD 拉向 0 并让 CI 变窄，于是 §5.2 的「无显著效应"
+             "不贡献信号，会把合并 RD 拉向 0 并让 CI 变窄，于是 SPEC2 §5.2 的「无显著效应"
              "（确定的阴性）」有可能是**测不出来**而不是真的没有效应。"
              "根因是 B2 的入选判据① 只要求 `totalSuccessStep>0`（有一步成功），"
              "并不保证\"整链走通\"这个更严的终点有方差。")
@@ -594,7 +594,7 @@ def render_markdown(r):
              f"**{MIN_PERMUTATION_P_AT_N5}** > 0.05，即无论数据多干净都永远无法显著。"
              "把它当检验用等于规定任何正向结论都不可达，故只作描述性报告（SPEC2 §5.1）。")
     L.append("")
-    L.append("§5.2 的「≥4/5 案例方向一致」按 PREREG 裁定 2 取**不反号**口径："
+    L.append("SPEC2 §5.2 的「≥4/5 案例方向一致」按 PREREG 裁定 2 取**不反号**口径："
              "RD 恰为 0 的案例（两臂都全走通或都不走通的天花板/地板效应）既不支持也不反对，"
              "计为一致；只有**反号**案例才算不一致。5 案例下这等价于「至多 1 个案例反号」。"
              "严格同号口径同时给出，若两者会导致不同标签，正文必须写明。")
@@ -633,7 +633,7 @@ def render_markdown(r):
         for d in r["dropped_cells"]:
             L.append(f"| `{d['case']}` | `{d['arm']}` | {d['n']} | {d['min_n']} |")
         L.append("")
-        L.append("按 §5.3 整体剔除，**不得用不等样本量硬凑**。")
+        L.append("按 SPEC2 §5.3 整体剔除，**不得用不等样本量硬凑**。")
     if r["single_arm_cases"]:
         L.append("")
         L.append("只剩单臂而退出分层的案例："
