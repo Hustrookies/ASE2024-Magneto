@@ -263,6 +263,47 @@ B2 判据③ 比的是 puring **候选池**的集合签名，而 `--chains 2` �
 
 ---
 
+### 4.4 步骤级证据：分类与跳过的运行时可靠性（695 个被埋点步骤）
+
+> 本节与 §4.1—§4.3 的**方向相反**：那三节定位的是注入带来的负面机制，本节是 B3 里**站得住的正面证据**——步骤分类在运行时是否可靠。放在 §4 之下是为了不打乱 §5—§8 的编号（SPEC2.md 与 `dataset/README.md` 按小节号引用本文件），并非它属于注入机制的一部分。
+
+两个投影臂各 100 轮，`steps.csv` 中 `source == projection-jsonl` 的行合计 **695**（`full` 336 / `full-noinject` 359）。`off` 臂的同类行数为 **0**——这本身是一次对照检查：`off` 不做投影，就不该有任何埋点行，非 0 即说明消融开关漏了。
+
+| 分类 | 出现次数 | 最终以断点身份处理 | 尝试跳过 | 跳过成功 | 升级为断点 | 跳过成功率 |
+|---|---|---|---|---|---|---|
+| 透传 `PASSTHROUGH` | 193 | 0 | 193 | 193 | 0 | **100%** |
+| 简单派生 `SIMPLE_DERIVATION` | 121 | 36 | 85 | 85 | 36 | **100%** |
+| 复杂构造 `COMPLEX_CONSTRUCTION` | 80 | 80 | 0 | — | 0 | 未尝试（断点） |
+| 条件选择 `CONDITIONAL_SELECT` | 210 | 210 | 0 | — | 0 | 未尝试（断点） |
+| 未知 `UNKNOWN` | 91 | 91 | 0 | — | 0 | 未尝试（断点） |
+
+- **非断点步骤 278 个**：跳过尝试 278 次、成功 278 次（全部成功）。
+- **断点步骤 417 个**：被误当作可跳过 **0** 个 —— 这就是「把断点判成非断点」的**红线违规**，为 **0** 例。
+- **升级路径**：36 个简单派生步骤的单次合成失败后被升级为断点、回落完整模糊测试，未产生任何一次错误的成功判定。
+
+上表全部数字由下列命令直接产出（本仓无生成器覆盖这一节，故把命令原样给出，已验证可逐字复现 695 / 193 / 121 / 80 / 210 / 91 / 36 / 278 / 417 / 0 这些数）：
+
+```bash
+python3 -c '
+import pathlib,csv,collections
+R=[r for f in pathlib.Path("experiments/dec-deep/tree").glob("*/*/steps.csv")
+   for r in csv.DictReader(open(f)) if r.get("source")=="projection-jsonl"]
+B=lambda v:str(v).lower()=="true"
+print("埋点步骤合计",len(R))
+for k,n in sorted(collections.Counter(r["kind"] for r in R).items()):
+    g=[r for r in R if r["kind"]==k]
+    print(f"  {k:22s} n={n:4d} 断点={sum(B(r['"'"'breakpoint'"'"']) for r in g):4d}"
+          f" 跳过={sum(B(r['"'"'fuzz_skipped'"'"']) for r in g):4d}"
+          f" 成功={sum(B(r['"'"'trial_result'"'"']) for r in g):4d}"
+          f" 升级={sum(B(r['"'"'upgraded'"'"']) for r in g):4d}")
+print("红线违规（断点却被跳过）=",sum(1 for r in R if B(r["breakpoint"]) and B(r["fuzz_skipped"])))
+print("off 臂埋点行数 =",sum(1 for f in pathlib.Path("experiments/dec-deep/tree").glob("*/off/steps.csv") for r in csv.DictReader(open(f)) if r.get("source")=="projection-jsonl"))'
+```
+
+口径说明：`SIMPLE_DERIVATION` 的「最终以断点身份处理 36」与「升级为断点 36」是同一批步骤——埋点记录的是**升级之后**的状态，即这 36 步先按简单派生做单次合成、失败后升级为断点。因此 278 = 193（透传）+ 85（简单派生未升级），417 = 80 + 210 + 91 + 36。论文草稿 §6.3 引用的是同一组数字。
+
+---
+
 ## 5 预注册合规性
 
 ### 5.1 门禁：PREREG 是否早于数据
@@ -274,7 +315,7 @@ B2 判据③ 比的是 puring **候选池**的集合签名，而 `--chains 2` �
 | 修正案 A1 commit（`231d0e64`） | 1796840776 | 2026-12-10 02:26:16 |
 | 修正案 A2 commit（`4b9de77b`） | 1796841256 | 2026-12-10 02:34:16 |
 | 修正案 A3 commit（`5ab6a9ad`） | 1797012413 | 2026-12-12 02:06:53 |
-| **D4 批次结束**（12/12） | 待回填 | 待 D4 结束后按 `status.tsv` 实际时刻回填，见 §5.1.1 |
+| **D4 批次结束**（12/12 全 ok） | 1797014079 | 2026-12-12 02:34:39（`status.tsv` mtime） |
 
 **PREREG 首次 commit 早于首个 rep 592 秒 ✅。**
 
@@ -316,6 +357,17 @@ A3 的唯一风险是"看见 D4 数据后才定方法"。可核验的事实是�
 所以准确的表述是：**不是"零信息"，但足以排除"看完全部结果再挑一个能用的估计量"**——
 三分之一的轮次在方法冻结时尚不存在，且 elasticsearch 这个案例的 D4 数据一条未见。
 已看见的部分按 A3.4 逐条披露，不在此重复以免两处漂移。
+
+批次结束后核算，这个时间差是可核验的硬数字：
+
+```
+A3 commit（5ab6a9ad）  ct = 1797012413   2026-12-12 02:06:53
+D4 批次结束（status.tsv）    = 1797014079   2026-12-12 02:34:39
+A3 早于批次结束            1666 秒 ≈ 27.8 分钟
+```
+
+复核命令：`git log -1 --format=%ct -- experiments/dec-deep/PREREG.md` 与
+`stat -c %Y runs/b3-budget/status.tsv`（后者未入库，见 §1 的批跑根目录说明）。
 
 ### 5.2 PREREG §9 的禁止事项逐条自查
 

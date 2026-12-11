@@ -1,0 +1,559 @@
+{
+  "design": {
+    "n_pairs": 3,
+    "reps_per_cell": 2,
+    "n_reps_total": 12,
+    "arm_a": "off",
+    "arm_b": "full",
+    "fuzz_time_ms": "600000（PREREG §1.2：生产预算，--chains 1）"
+  },
+  "t_crit": 4.302652729911275,
+  "df": 2,
+  "pairs": [
+    "OmegaTester__CVE-2020-13973",
+    "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+    "elasticsearch-maven-plugin__CVE-2018-1002201"
+  ],
+  "metrics": {
+    "total_time_ms": {
+      "d_per_pair": [
+        281226.5,
+        6131.0,
+        1459.0
+      ],
+      "D": 96272.16666666667,
+      "s_d": 160192.18445380952,
+      "ci_low": -301667.27987767203,
+      "ci_high": 494211.6132110054,
+      "ci_width": 795878.8930886774,
+      "df": 2,
+      "degenerate": false,
+      "verdict": "跨越 0",
+      "label": "totalTime",
+      "key": "total_time_ms",
+      "unit": "ms",
+      "per_pair": [
+        {
+          "pair": "OmegaTester__CVE-2020-13973",
+          "mean_off": 373575.0,
+          "sd_off": 429599.8964827622,
+          "n_off": 2,
+          "mean_full": 92348.5,
+          "sd_full": 3560.282643274267,
+          "n_full": 2,
+          "d": 281226.5
+        },
+        {
+          "pair": "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+          "mean_off": 799625.5,
+          "sd_off": 9985.054857135237,
+          "n_off": 2,
+          "mean_full": 793494.5,
+          "sd_full": 9730.496415908081,
+          "n_full": 2,
+          "d": 6131.0
+        },
+        {
+          "pair": "elasticsearch-maven-plugin__CVE-2018-1002201",
+          "mean_off": 663766.0,
+          "sd_off": 6557.708288724042,
+          "n_off": 2,
+          "mean_full": 662307.0,
+          "sd_full": 1571.1912677965086,
+          "n_full": 2,
+          "d": 1459.0
+        }
+      ]
+    },
+    "analysis_time_ms": {
+      "d_per_pair": [
+        -19679.5,
+        10533.0,
+        -839.0
+      ],
+      "D": -3328.5,
+      "s_d": 15259.324911345193,
+      "ci_low": -41234.764469549424,
+      "ci_high": 34577.764469549424,
+      "ci_width": 75812.52893909885,
+      "df": 2,
+      "degenerate": false,
+      "verdict": "跨越 0",
+      "label": "analysisTime",
+      "key": "analysis_time_ms",
+      "unit": "ms",
+      "per_pair": [
+        {
+          "pair": "OmegaTester__CVE-2020-13973",
+          "mean_off": 55159.5,
+          "sd_off": 2834.791085776869,
+          "n_off": 2,
+          "mean_full": 74839.0,
+          "sd_full": 4129.503602129437,
+          "n_full": 2,
+          "d": -19679.5
+        },
+        {
+          "pair": "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+          "mean_off": 158775.5,
+          "sd_off": 7259.865322442283,
+          "n_off": 2,
+          "mean_full": 148242.5,
+          "sd_full": 15858.283781670702,
+          "n_full": 2,
+          "d": 10533.0
+        },
+        {
+          "pair": "elasticsearch-maven-plugin__CVE-2018-1002201",
+          "mean_off": 47288.0,
+          "sd_off": 8169.91174982937,
+          "n_off": 2,
+          "mean_full": 48127.0,
+          "sd_full": 2333.452377915607,
+          "n_full": 2,
+          "d": -839.0
+        }
+      ]
+    },
+    "fuzz_time_ms": {
+      "d_per_pair": [
+        301137.0,
+        -3955.0,
+        2426.0
+      ],
+      "D": 99869.33333333333,
+      "s_d": 174332.1098487979,
+      "ci_low": -333195.63512735325,
+      "ci_high": 532934.3017940199,
+      "ci_width": 866129.9369213731,
+      "df": 2,
+      "degenerate": false,
+      "verdict": "跨越 0",
+      "label": "fuzzTime",
+      "key": "fuzz_time_ms",
+      "unit": "ms",
+      "per_pair": [
+        {
+          "pair": "OmegaTester__CVE-2020-13973",
+          "mean_off": 318363.0,
+          "sd_off": 426764.3982902042,
+          "n_off": 2,
+          "mean_full": 17226.0,
+          "sd_full": 480.83261120685233,
+          "n_full": 2,
+          "d": 301137.0
+        },
+        {
+          "pair": "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+          "mean_off": 640578.5,
+          "sd_off": 2728.725068598887,
+          "n_off": 2,
+          "mean_full": 644533.5,
+          "sd_full": 25595.144158609462,
+          "n_full": 2,
+          "d": -3955.0
+        },
+        {
+          "pair": "elasticsearch-maven-plugin__CVE-2018-1002201",
+          "mean_off": 616448.0,
+          "sd_off": 1626.3455967290593,
+          "n_off": 2,
+          "mean_full": 614022.0,
+          "sd_full": 707.1067811865476,
+          "n_full": 2,
+          "d": 2426.0
+        }
+      ]
+    },
+    "llm_calls": {
+      "d_per_pair": [
+        0.5,
+        0.0,
+        2.0
+      ],
+      "D": 0.8333333333333334,
+      "s_d": 1.0408329997330663,
+      "ci_low": -1.752239173035035,
+      "ci_high": 3.418905839701702,
+      "ci_width": 5.171145012736737,
+      "df": 2,
+      "degenerate": false,
+      "verdict": "跨越 0",
+      "label": "LLM 请求数",
+      "key": "llm_calls",
+      "unit": "次",
+      "per_pair": [
+        {
+          "pair": "OmegaTester__CVE-2020-13973",
+          "mean_off": 1.5,
+          "sd_off": 0.7071067811865476,
+          "n_off": 2,
+          "mean_full": 1.0,
+          "sd_full": 0.0,
+          "n_full": 2,
+          "d": 0.5
+        },
+        {
+          "pair": "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+          "mean_off": 2.0,
+          "sd_off": 0.0,
+          "n_off": 2,
+          "mean_full": 2.0,
+          "sd_full": 0.0,
+          "n_full": 2,
+          "d": 0.0
+        },
+        {
+          "pair": "elasticsearch-maven-plugin__CVE-2018-1002201",
+          "mean_off": 3.0,
+          "sd_off": 1.4142135623730951,
+          "n_off": 2,
+          "mean_full": 1.0,
+          "sd_full": 0.0,
+          "n_full": 2,
+          "d": 2.0
+        }
+      ]
+    }
+  },
+  "pooled": {
+    "off": {
+      "total_time_ms": {
+        "n": 6,
+        "mean": 612322.1666666666,
+        "stdev": 273553.3616795207,
+        "min": 69802,
+        "max": 806686
+      },
+      "analysis_time_ms": {
+        "n": 6,
+        "mean": 87074.33333333333,
+        "stdev": 55879.551822349706,
+        "min": 41511,
+        "max": 163909
+      },
+      "fuzz_time_ms": {
+        "n": 6,
+        "mean": 525129.8333333334,
+        "stdev": 249390.374200302,
+        "min": 16595,
+        "max": 642508
+      },
+      "llm_calls": {
+        "n": 6,
+        "mean": 2.1666666666666665,
+        "stdev": 0.983192080250175,
+        "min": 1,
+        "max": 4
+      }
+    },
+    "full": {
+      "total_time_ms": {
+        "n": 6,
+        "mean": 516050.0,
+        "stdev": 333433.31275623915,
+        "min": 89831,
+        "max": 800375
+      },
+      "analysis_time_ms": {
+        "n": 6,
+        "mean": 90402.83333333333,
+        "stdev": 46954.86136457722,
+        "min": 46477,
+        "max": 159456
+      },
+      "fuzz_time_ms": {
+        "n": 6,
+        "mean": 425260.5,
+        "stdev": 316563.8178337821,
+        "min": 16886,
+        "max": 662632
+      },
+      "llm_calls": {
+        "n": 6,
+        "mean": 1.3333333333333333,
+        "stdev": 0.5163977794943222,
+        "min": 1,
+        "max": 2
+      }
+    }
+  },
+  "mechanism": {
+    "budget_ms": 600000,
+    "baseline_budget_ms": 60000,
+    "saturation_fraction": 0.95,
+    "cells": [
+      {
+        "pair": "OmegaTester__CVE-2020-13973",
+        "arm": "off",
+        "baseline": {
+          "n": 40,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 4,
+              "success_step": 0,
+              "count": 2
+            },
+            {
+              "chain_len": 4,
+              "success_step": 2,
+              "count": 18
+            },
+            {
+              "chain_len": 5,
+              "success_step": 3,
+              "count": 20
+            }
+          ],
+          "n_saturated": 22,
+          "saturated": false,
+          "mean_fuzz_chain_time_ms": 35477.675
+        },
+        "current": {
+          "n": 2,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 4,
+              "success_step": 0,
+              "count": 1
+            },
+            {
+              "chain_len": 4,
+              "success_step": 2,
+              "count": 1
+            }
+          ],
+          "n_saturated": 1,
+          "saturated": false,
+          "mean_fuzz_chain_time_ms": 303271.0
+        },
+        "walked_baseline": 0,
+        "walked_current": 0,
+        "saturated_current": false,
+        "changed": false
+      },
+      {
+        "pair": "OmegaTester__CVE-2020-13973",
+        "arm": "full",
+        "baseline": {
+          "n": 40,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 4,
+              "success_step": 0,
+              "count": 3
+            },
+            {
+              "chain_len": 4,
+              "success_step": 2,
+              "count": 17
+            },
+            {
+              "chain_len": 5,
+              "success_step": 3,
+              "count": 20
+            }
+          ],
+          "n_saturated": 23,
+          "saturated": false,
+          "mean_fuzz_chain_time_ms": 35874.725
+        },
+        "current": {
+          "n": 2,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 4,
+              "success_step": 2,
+              "count": 2
+            }
+          ],
+          "n_saturated": 0,
+          "saturated": false,
+          "mean_fuzz_chain_time_ms": 3111.0
+        },
+        "walked_baseline": 0,
+        "walked_current": 0,
+        "saturated_current": false,
+        "changed": false
+      },
+      {
+        "pair": "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+        "arm": "off",
+        "baseline": {
+          "n": 40,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 3,
+              "success_step": 1,
+              "count": 40
+            }
+          ],
+          "n_saturated": 40,
+          "saturated": true,
+          "mean_fuzz_chain_time_ms": 66611.8
+        },
+        "current": {
+          "n": 2,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 3,
+              "success_step": 1,
+              "count": 2
+            }
+          ],
+          "n_saturated": 2,
+          "saturated": true,
+          "mean_fuzz_chain_time_ms": 606916.0
+        },
+        "walked_baseline": 0,
+        "walked_current": 0,
+        "saturated_current": true,
+        "changed": false
+      },
+      {
+        "pair": "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+        "arm": "full",
+        "baseline": {
+          "n": 40,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 3,
+              "success_step": 0,
+              "count": 1
+            },
+            {
+              "chain_len": 3,
+              "success_step": 1,
+              "count": 39
+            }
+          ],
+          "n_saturated": 40,
+          "saturated": true,
+          "mean_fuzz_chain_time_ms": 63565.075
+        },
+        "current": {
+          "n": 2,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 3,
+              "success_step": 1,
+              "count": 2
+            }
+          ],
+          "n_saturated": 2,
+          "saturated": true,
+          "mean_fuzz_chain_time_ms": 617978.0
+        },
+        "walked_baseline": 0,
+        "walked_current": 0,
+        "saturated_current": true,
+        "changed": false
+      },
+      {
+        "pair": "elasticsearch-maven-plugin__CVE-2018-1002201",
+        "arm": "off",
+        "baseline": {
+          "n": 20,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 5,
+              "success_step": 1,
+              "count": 3
+            },
+            {
+              "chain_len": 5,
+              "success_step": 3,
+              "count": 17
+            }
+          ],
+          "n_saturated": 20,
+          "saturated": true,
+          "mean_fuzz_chain_time_ms": 65820.6
+        },
+        "current": {
+          "n": 2,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 5,
+              "success_step": 1,
+              "count": 1
+            },
+            {
+              "chain_len": 5,
+              "success_step": 3,
+              "count": 1
+            }
+          ],
+          "n_saturated": 2,
+          "saturated": true,
+          "mean_fuzz_chain_time_ms": 603627.0
+        },
+        "walked_baseline": 0,
+        "walked_current": 0,
+        "saturated_current": true,
+        "changed": false
+      },
+      {
+        "pair": "elasticsearch-maven-plugin__CVE-2018-1002201",
+        "arm": "full",
+        "baseline": {
+          "n": 20,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 5,
+              "success_step": 1,
+              "count": 20
+            }
+          ],
+          "n_saturated": 20,
+          "saturated": true,
+          "mean_fuzz_chain_time_ms": 62143.15
+        },
+        "current": {
+          "n": 2,
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "distribution": [
+            {
+              "chain_len": 5,
+              "success_step": 1,
+              "count": 2
+            }
+          ],
+          "n_saturated": 2,
+          "saturated": true,
+          "mean_fuzz_chain_time_ms": 602326.0
+        },
+        "walked_baseline": 0,
+        "walked_current": 0,
+        "saturated_current": true,
+        "changed": false
+      }
+    ],
+    "n_changed": 0,
+    "changed_cells": [],
+    "verdict": "未改变任何一格"
+  }
+}
