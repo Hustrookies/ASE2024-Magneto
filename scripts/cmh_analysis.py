@@ -460,8 +460,14 @@ def analyse(evidence, treat, control, min_n, alpha, width_threshold):
         consistent = sum(1 for c in case_rows if c["rd"] is not None and c["rd"] <= 0)
         consistent_strict = sum(1 for c in case_rows if c["rd"] is not None and c["rd"] < 0)
     else:
+        # 总体 RD 恰为 0 时**没有受偏爱的方向可言**，严格同号口径恒为 0。
+        # 不能沿用 `consistent_strict = consistent`：D3 的次要分析（full − off）5 个案例的
+        # per-case RD 全部恰为 0（OmegaTester/RuoYi/elasticsearch 两臂都 0%，
+        # base-starter/bean-query 两臂都 100%），那样会印出「严格同号 5/5」，
+        # 而真相是**没有一个案例有方向**。它不改判定（p≥α 时 classify() 不查一致性），
+        # 但夸大的方向朝有利一侧，出现在一份以如实报告为目的的文件里就是缺陷。
         consistent = sum(1 for c in case_rows if c["rd"] == 0)
-        consistent_strict = consistent
+        consistent_strict = 0
     headroom_fraction = len(zero_headroom) / len(strata)
     label, qualified, gap_note = classify(p_value, rd, ci_high - ci_low, consistent,
                                           len(cases), alpha, width_threshold,
@@ -508,7 +514,9 @@ def analyse(evidence, treat, control, min_n, alpha, width_threshold):
         "cases_consistent_strict": consistent_strict,
         "case_consistency_rule": (
             f"不与总体 RD 反号的案例数 ≥ {CASE_CONSISTENCY_FRACTION:g}×n_cases"
-            f"（RD=0 计为一致；严格同号口径 = {consistent_strict}，一并报告）"),
+            f"（RD=0 计为一致；严格同号口径 = {consistent_strict}，一并报告）"
+            + ("；总体 RD 恰为 0，无方向可言，严格同号口径恒为 0 且**不代表案例互相矛盾**"
+               if rd == 0 else "")),
         "label": label, "qualified": qualified, "gap_note": gap_note,
         "n_observations": len(obs),
     }
@@ -540,7 +548,9 @@ def render_markdown(r):
              f"（宽度 {r['ci_width']:.4f}） |")
     L.append(f"| 案例方向一致（不反号口径，判定用） | {r['cases_consistent']}/{r['n_cases']} |")
     L.append(f"| 案例方向一致（严格同号口径，仅披露） | "
-             f"{r['cases_consistent_strict']}/{r['n_cases']} |")
+             f"{r['cases_consistent_strict']}/{r['n_cases']}"
+             + ("（总体 RD 恰为 0，**无方向可言**；此列恒为 0，"
+                "**不代表案例互相矛盾**）" if r["rd"] == 0 else "") + " |")
     L.append("")
     L.append(f"### 判定：**{r['label']}**"
              f"（{'达标' if r['qualified'] else '未达标'}）")

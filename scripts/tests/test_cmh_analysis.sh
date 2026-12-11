@@ -28,6 +28,10 @@ bad()  { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
 check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (期望 [$3] 实得 [$2])"; fi; }
 has()  { if [ -f "$1" ] && grep -q -e "$2" "$1" 2>/dev/null; then ok "$3"; else bad "$3"; fi; }
 noent(){ if [ -e "$1" ]; then bad "$2"; else ok "$2"; fi; }
+# 反向断言必须先判文件存在：`[ -f ] && grep -q` 在文件缺失时短路成 false，
+# 断言会空过——B2 的 T-CE-2 与 B3 的 T-CE-6 都因为这个验出过假绿。
+nohas(){ if [ ! -f "$1" ]; then bad "$3（文件 $1 不存在，断言无意义）"
+         elif grep -q -e "$2" "$1" 2>/dev/null; then bad "$3"; else ok "$3"; fi; }
 # 浮点比较：$1 描述 $2 实得 $3 期望 $4 容差
 near(){ python3 -c "
 import sys
@@ -533,6 +537,37 @@ mk_ev "$E" caseZ off SZ 20 0 3; mk_ev "$E" caseZ full SZ 20 0 3
 mk_ev "$E" caseH off SH 20 1 3; mk_ev "$E" caseH full SH 20 1 3
 python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 --out "$WORK/15c.json" >/dev/null 2>&1
 check "零余量占比恰 50% -> 判「证据不足」（阈值取 >=50%）" "$(jget "$WORK/15c.json" label)" "证据不足"
+
+echo "== T-CMH-16: 总体 RD 恰为 0 时，「严格同号口径」不得谎报成 n/n =="
+# 触发场景不是假设出来的，就是 D3 的次要分析（full − off）：5 个案例的 per-case RD
+# **全部恰为 0**（OmegaTester/RuoYi/elasticsearch 两臂都 0%，base-starter/bean-query
+# 两臂都 100%），而 rd==0 分支里 `consistent_strict = consistent` 让报告写出「严格同号 5/5」。
+# 读 RESULTS.md 的人会把"5 个案例都严格同向"读成佐证，而真相是**没有一个案例有方向**。
+# 这不改判定（p≥α 时 classify() 根本不查一致性），但它出现在一份以如实报告为目的的文件里，
+# 且方向是**朝有利一侧**夸大——正是本仓反复出现的那类缺陷。
+# 裁定：总体 RD=0 时无方向可言，严格同号口径恒为 0，并必须显式说明该列在此情形下无意义。
+E="$WORK/e16"
+for i in 1 2 3; do mk_ev "$E" "caseF$i" off "SF$i" 20 0 3; mk_ev "$E" "caseF$i" full "SF$i" 20 0 3; done
+for i in 4 5;   do mk_ev "$E" "caseC$i" off "SC$i" 20 20 3; mk_ev "$E" "caseC$i" full "SC$i" 20 20 3; done
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 \
+        --out "$WORK/16.json" --md "$WORK/16.md" >"$WORK/16.log" 2>&1
+check "三地板两天花板 fixture 退出码 2（未达标）" "$?" "2"
+near "  总体 RD 恰为 0" "$(jget "$WORK/16.json" rd)" 0 1e-12
+check "  零余量层 5/5（地板 m1=0、天花板 m0=0 都算）" "$(jget "$WORK/16.json" n_strata_zero_headroom)" "5"
+check "  不反号口径 = 5（5 个案例都同意「无差异」）" "$(jget "$WORK/16.json" cases_consistent)" "5"
+check "  严格同号口径 = 0（没有任何案例有方向）" "$(jget "$WORK/16.json" cases_consistent_strict)" "0"
+nohas "$WORK/16.md" "严格同号口径，仅披露） | 5/5" "Markdown 不再写出「严格同号 5/5」"
+has "$WORK/16.md" "无方向可言" "Markdown 显式说明总体 RD=0 时严格口径这一列无意义"
+check "  标签仍是「证据不足」（A2 驱动，未被本次改动影响）" "$(jget "$WORK/16.json" label)" "证据不足"
+# 反向守卫：总体 RD>0 且有零 RD 案例时，严格口径必须照常数同号（T-CMH-13 的语义不得被改坏）。
+# 只断言"RD=0 时 strict=0"是不够的——把 strict 无条件写死成 0 也能让上面全绿。
+E="$WORK/e16b"
+for i in 1 2 3 4; do mk_ev "$E" "case$i" off "S$i" 20 10 3; mk_ev "$E" "case$i" full "S$i" 20 10 3; done
+mk_ev "$E" case5 off S5 20 0 3; mk_ev "$E" case5 full S5 20 20 3
+python3 "$CMH" --evidence "$E" --treat full --control off --min-n 18 \
+        --out "$WORK/16b.json" >/dev/null 2>&1
+check "总体 RD>0 时严格口径仍 = 1（未被写死成 0）" "$(jget "$WORK/16b.json" cases_consistent_strict)" "1"
+check "  且不反号口径仍 = 5" "$(jget "$WORK/16b.json" cases_consistent)" "5"
 
 echo
 echo "通过 $PASS / 失败 $FAIL"
