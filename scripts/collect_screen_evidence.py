@@ -118,11 +118,20 @@ def collect(workdir, matrix, out):
             + "\n  ".join(missing[:20])
             + ("\n  …" if len(missing) > 20 else ""))
 
-    if out.exists():
-        # 幂等：先清掉上一次的文件，否则矩阵变小后会残留已不在设计里的 pair/arm 目录，
-        # 而残留文件与 INDEX.md 的清单不一致时，读证据的人无法判断哪份才是当前批次的。
-        shutil.rmtree(out)
+    # 幂等：只清掉收集器**自己产出**的东西，不碰输出目录里的其他文件。
+    # 原先是 shutil.rmtree(out)——B2 时 out 是空目录无所谓，但 B3 的 experiments/dec-deep/
+    # 里同目录放着 PREREG.md，而验收标准第 1 条要靠
+    # `git log -1 --format=%ct -- experiments/dec-deep/PREREG.md` 取它的时间戳。
+    # 归集证据顺手销毁预注册文件，等于亲手拆掉整条证据链。
+    # 仍需清理的理由不变：矩阵变小后 tree/ 里会残留已不在设计内的 pair/arm 目录，
+    # 而残留与 INDEX.md 的清单不一致时，读证据的人无法判断哪份才是当前批次的。
     out.mkdir(parents=True, exist_ok=True)
+    for name in ("tree", "INDEX.md") + ROOT_FILES_REQUIRED + ROOT_FILES_OPTIONAL:
+        target = out / name
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.is_file():
+            target.unlink()
 
     copied = 0
     for name in ROOT_FILES_REQUIRED + ROOT_FILES_OPTIONAL:

@@ -93,14 +93,16 @@ has "$O/INDEX.md" "deadbeef" "INDEX.md 记了 git head"
 has "$O/INDEX.md" "60000" "INDEX.md 记了 fuzz_time（60 s 预算是本月结论的前提）"
 has "$O/INDEX.md" "本文实测" "INDEX.md 带了三方口径披露的指向（B1 的纪律沿用）"
 
-echo "== T-CE-4: 幂等 —— 重复归集结果相同，不残留上一次的多余文件 =="
+echo "== T-CE-4: 幂等 —— 重复归集结果相同，不残留上一次归集出的多余文件 =="
+# 幂等的语义是"收集器清掉**自己产出**的东西"，不是"把输出目录清成只剩自己写的文件"。
+# 后者会连带删掉 PREREG.md / RESULTS.md 这些同目录下的手写产物（见 T-CE-9）。
 W="$WORK/w4"; O="$WORK/out4"; mk_batch "$W" pA__CVE-1
 python3 "$CE" --workdir "$W" --matrix "$W/matrix.json" --out "$O" >/dev/null 2>&1
 find "$O" -type f | sort > "$WORK/list1"
-echo "stale" > "$O/stale.txt"
+mkdir -p "$O/tree/pStale__CVE-9/off"; echo x > "$O/tree/pStale__CVE-9/off/summary.json"
 python3 "$CE" --workdir "$W" --matrix "$W/matrix.json" --out "$O" >/dev/null 2>&1
 find "$O" -type f | sort > "$WORK/list2"
-noent "$O/stale.txt" "上一次残留的文件被清掉了"
+noent "$O/tree/pStale__CVE-9" "上一次归集残留的 pair 目录被清掉了"
 if diff -q "$WORK/list1" "$WORK/list2" >/dev/null; then ok "两次归集的文件清单相同"
 else bad "两次归集的文件清单相同"; diff "$WORK/list1" "$WORK/list2" | head -4; fi
 
@@ -158,6 +160,34 @@ has "$O8/INDEX.md" "600000" "索引记的是 600000 ms"
 nohas "$O8/INDEX.md" "本月结论的前提" "不再声称 60 s 是本月结论的前提"
 has "$O8/INDEX.md" "生产预算" "改称生产预算对照"
 has "$O8/INDEX.md" "budget3" "指向 budget3.txt"
+
+echo "== T-CE-9: 归集不得删掉输出目录里已有的非归集产物（PREREG.md）=="
+# collect() 为了幂等会 shutil.rmtree(out)。B2 时 out 是空目录，无所谓；
+# 但 B3 的 experiments/dec-deep/ 里**已经放着 PREREG.md**——那是整个 B3 最重要的产物，
+# 而验收标准第 1 条要靠 `git log -1 --format=%ct -- experiments/dec-deep/PREREG.md`
+# 取它的时间戳。归集证据把它删了，等于亲手销毁预注册的证据链。
+# 幂等仍然要保：清的是 tree/ 与归集的那几个根文件，不是整个输出目录。
+W="$WORK/w9"; O="$WORK/out9"; mk_batch "$W" pA__CVE-1 pB__CVE-2
+mkdir -p "$O"
+echo "# 预注册文件，不得被删" > "$O/PREREG.md"
+echo "手写说明" > "$O/NOTES.md"
+python3 "$CE" --workdir "$W" --matrix "$W/matrix.json" --out "$O" --experiment dec-deep >/dev/null 2>&1
+check "含既有文件时归集退出码 0" "$?" "0"
+has "$O/PREREG.md" "预注册文件" "PREREG.md 未被删除"
+has "$O/NOTES.md" "手写说明" "其他既有文件也未被删除"
+check "tree/ 仍被正确填充（4 份 summary.json）" "$(find "$O/tree" -name summary.json | wc -l)" "4"
+[ -f "$O/INDEX.md" ] && ok "INDEX.md 仍生成" || bad "INDEX.md 仍生成"
+# 幂等仍要成立：tree/ 里上一次残留的、已不在设计内的 pair 必须被清掉
+mkdir -p "$O/tree/pStale__CVE-9/off"; echo x > "$O/tree/pStale__CVE-9/off/summary.json"
+echo "上一次的脏内容" > "$O/status.tsv"     # 污染一个收集器自己产出的文件
+python3 "$CE" --workdir "$W" --matrix "$W/matrix.json" --out "$O" --experiment dec-deep >/dev/null 2>&1
+noent "$O/tree/pStale__CVE-9" "tree/ 下已不在设计里的 pair 被清掉（幂等未失效）"
+if grep -q "上一次的脏内容" "$O/status.tsv" 2>/dev/null; then
+  bad "被污染的 status.tsv 已用本批次的真实内容覆盖"
+else
+  ok "被污染的 status.tsv 已用本批次的真实内容覆盖"
+fi
+has "$O/PREREG.md" "预注册文件" "  且 PREREG.md 依然健在"
 
 echo
 echo "通过 $PASS / 失败 $FAIL"
