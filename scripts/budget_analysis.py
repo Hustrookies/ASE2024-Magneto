@@ -24,9 +24,11 @@ Welch 还会给出更窄（df≈10、t≈2.23）因而更"像有结论"的区间
 与 n=12 说"没有功效"是同一件事的两种说法，输出里两处都写。
 """
 import argparse
+import csv
 import json
 import math
 import sys
+from collections import Counter
 from pathlib import Path
 
 # t(0.975, df=2)。df=2 的 t 分布有闭式 CDF：F(t) = 1/2 + t/(2√(2+t²))，
@@ -202,6 +204,112 @@ def pooled_across_pairs(pairs, cells, arm, key, reps_expected):
             "min": min(values), "max": max(values)}
 
 
+# 「撞预算」阈值：fuzz_chain_time ≥ 95% 的逐步预算。留 5% 余量是因为 maxFuzzTime 是
+# **逐步**预算、最后一步可以冲过线（实测 604154 ms 对 600000 ms 预算）。
+SATURATION_FRACTION = 0.95
+
+
+def _read_chains(path, what):
+    if not path.is_file():
+        raise BudgetError(f"{path} 不存在（{what}）——无法比较链级结果")
+    with path.open(newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        raise BudgetError(f"{path} 为空（{what}）")
+    for r in rows:
+        for col in ("chain_len", "success_step", "fuzz_chain_time_ms"):
+            if r.get(col) in (None, ""):
+                raise BudgetError(f"{path}: 缺 `{col}` 的值，无法判定走通与撞预算")
+    return rows
+
+
+def cell_outcome(rows, budget_ms):
+    """一格的链级结果。走通判据 `success_step == chain_len − 1`，与 cmh_analysis.py 同源。"""
+    dist = Counter((int(r["chain_len"]), int(r["success_step"])) for r in rows)
+    walked = sum(n for (clen, ss), n in dist.items() if ss == clen - 1)
+    sat = sum(1 for r in rows
+              if float(r["fuzz_chain_time_ms"]) >= SATURATION_FRACTION * budget_ms)
+    return {"n": len(rows), "walked": walked, "walk_fraction": walked / len(rows),
+            "distribution": [{"chain_len": c, "success_step": s, "count": n}
+                             for (c, s), n in sorted(dist.items())],
+            "n_saturated": sat, "saturated": sat == len(rows),
+            "mean_fuzz_chain_time_ms":
+                sum(float(r["fuzz_chain_time_ms"]) for r in rows) / len(rows)}
+
+
+def mechanism(current_tree, baseline_tree, pairs, budget_ms, baseline_budget_ms):
+    """D4 存在的理由：放大预算到底有没有改变走通结果（PREREG §1.2 的选样前提）。
+
+    基线与当前用**各自**的预算判定撞线：D3 是 60 s、D4 是 600 s。共用一个阈值会让
+    基线那侧的 `saturated` 全部失真（60 s 跑出的 68 s 用 600 s 的线去量，永远"未撞"），
+    而这个字段是会写进 JSON 的。
+    """
+    cells, problems = [], []
+    for pair in pairs:
+        for arm in ARMS:
+            base_p = baseline_tree / pair / arm / "chains.csv"
+            if not base_p.is_file():
+                problems.append(f"baseline 缺 {pair}/{arm}/chains.csv")
+                continue
+            base = cell_outcome(_read_chains(base_p, "基线"), baseline_budget_ms)
+            cur = cell_outcome(_read_chains(current_tree / pair / arm / "chains.csv",
+                                           "当前"), budget_ms)
+            cells.append({"pair": pair, "arm": arm, "baseline": base, "current": cur,
+                          "walked_baseline": base["walked"], "walked_current": cur["walked"],
+                          "saturated_current": cur["saturated"],
+                          "changed": base["walk_fraction"] != cur["walk_fraction"]})
+    if problems:
+        raise BudgetError(
+            "baseline 证据不完整，拒绝对比——只比能比上的那几格，会得出一个"
+            "「预算没改变任何结果」的假结论:\n  " + "\n  ".join(problems))
+    changed = [c for c in cells if c["changed"]]
+    return {"budget_ms": budget_ms, "baseline_budget_ms": baseline_budget_ms,
+            "saturation_fraction": SATURATION_FRACTION,
+            "cells": cells, "n_changed": len(changed),
+            "changed_cells": [{"pair": c["pair"], "arm": c["arm"]} for c in changed],
+            "verdict": "改变了至少一格" if changed else "未改变任何一格"}
+
+
+def fmt_dist(cell):
+    return ", ".join(f"L={d['chain_len']}/ss={d['success_step']}×{d['count']}"
+                     for d in cell["distribution"])
+
+
+def render_mechanism(m):
+    L = ["### 放大预算是否改变了走通结果（基线 vs 当前）", "",
+         "走通判据与 `cmh_analysis.py` 同源：`success_step == chain_len − 1`"
+         "（`StepFuzzRunner.java:135` 的循环自 i=1 起、L253 是**赋值**而非自增）。"
+         f"撞预算判据：`fuzz_chain_time_ms ≥ {m['saturation_fraction']:.0%} × 预算`，"
+         f"基线预算 {m['baseline_budget_ms']} ms、当前预算 {m['budget_ms']} ms"
+         "（两侧各按自己的预算判定，不共用阈值）。", "",
+         "| 案例 | 臂 | 基线 (chain_len, success_step) 分布 | 走通 | "
+         "当前 (chain_len, success_step) 分布 | 走通 | 当前撞预算 |",
+         "|---|---|---|---|---|---|---|"]
+    for c in m["cells"]:
+        L.append(f"| `{c['pair']}` | {c['arm']} | {fmt_dist(c['baseline'])} "
+                 f"| {c['walked_baseline']}/{c['baseline']['n']} | {fmt_dist(c['current'])} "
+                 f"| {c['walked_current']}/{c['current']['n']} "
+                 f"| {'是' if c['saturated_current'] else '**未撞预算**'} |")
+    L.append("")
+    if m["n_changed"]:
+        named = ", ".join(f"`{c['pair']}`/{c['arm']}" for c in m["changed_cells"])
+        L.append(f"**结论：放大预算{m['verdict']}的走通结果**——变化出现在 {named}。")
+    else:
+        L.append(f"**结论：放大预算{m['verdict']}的走通结果。**"
+                 "也就是说，把逐步预算放大到基线的若干倍，没有任何一格从「走不通」变成「走通」"
+                 "或反之；基线预算下测不出效应，**不是因为预算不够**。")
+    unsat = [c for c in m["cells"] if not c["saturated_current"]]
+    if unsat:
+        L += ["", "> ⚠️ 以下格子在当前预算下**未撞预算**："
+              + ", ".join(f"`{c['pair']}`/{c['arm']}"
+                          f"（均值 {c['current']['mean_fuzz_chain_time_ms']:,.0f} ms）"
+                          for c in unsat) + "。",
+              "> 这些格子的「行为不变」是**理所当然**的：预算本来就没卡住它们，"
+              "放大预算自然也不会改变结果。它们**不能**算作「预算不是瓶颈」的证据，"
+              "上面的结论只由撞了预算的格子支撑。"]
+    return "\n".join(L)
+
+
 def analyse(tree, reps_expected=REPS_PER_CELL_EXPECTED):
     pairs, cells = load(tree, reps_expected)
     metrics, pooled = {}, {"off": {}, "full": {}}
@@ -298,14 +406,32 @@ def main():
                     help=f"每对每臂轮数（PREREG §1.2 固定为 {REPS_PER_CELL_EXPECTED}）")
     ap.add_argument("--out", help="把完整结果写成 JSON")
     ap.add_argument("--md", help="把报告段落写成 Markdown（RESULTS.md 直接引用，避免手抄数字）")
+    ap.add_argument("--baseline", help="基线证据树（D3 的 dec-deep/tree），用于对比"
+                                       "「放大预算是否改变了走通结果」")
+    ap.add_argument("--budget-ms", type=int, default=600000,
+                    help="当前的逐步 fuzz 预算，用于判定「撞预算」（缺省 600000，PREREG §1.2）")
+    ap.add_argument("--baseline-budget-ms", type=int, default=60000,
+                    help="基线（D3）的逐步 fuzz 预算（缺省 60000）；基线的撞预算判定用它，"
+                         "不能与当前预算共用一个阈值")
+    ap.add_argument("--mechanism-md", help="把预算对比段落写成 Markdown")
     args = ap.parse_args()
 
     try:
         result = analyse(Path(args.evidence), args.reps)
+        if args.baseline:
+            result["mechanism"] = mechanism(Path(args.evidence), Path(args.baseline),
+                                            result["pairs"], args.budget_ms,
+                                            args.baseline_budget_ms)
     except BudgetError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    if args.mechanism_md:
+        if not args.baseline:
+            print("ERROR: --mechanism-md 需要同时给出 --baseline", file=sys.stderr)
+            return 1
+        Path(args.mechanism_md).write_text(render_mechanism(result["mechanism"]) + "\n",
+                                           encoding="utf-8")
     if args.out:
         Path(args.out).write_text(json.dumps(result, indent=2, ensure_ascii=False),
                                   encoding="utf-8")
@@ -322,6 +448,11 @@ def main():
               f"95% CI=[{m['ci_low']:+12,.2f}, {m['ci_high']:+12,.2f}]  {m['verdict']}")
     print(f"  ⚠️ n={result['design']['n_reps_total']} **不具**任何假设检验功效，"
           f"以上仅方向性检查，不得做任何显著性声称（PREREG §9 第 4 条）。")
+    m = result.get("mechanism")
+    if m:
+        unsat = sum(1 for c in m["cells"] if not c["saturated_current"])
+        print(f"  预算对比: 放大预算{m['verdict']}的走通结果"
+              f"（{m['n_changed']}/{len(m['cells'])} 格变化；{unsat} 格未撞预算，不计入证据）")
     return 0
 
 

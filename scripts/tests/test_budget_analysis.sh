@@ -367,6 +367,175 @@ for n in 2 4; do
   noent "$WORK/n$n.json" "  不产出 JSON"
 done
 
+echo "== T-BA-14: --baseline 对比 —— 放大预算是否改变了走通结果 =="
+# D4 存在的理由就是回答这个问题（PREREG §1.2：只有"60 s 预算真的卡住了"的对，
+# 放大 10 倍才可能改变结果）。这个对比**就是 D4 的结论本身**，所以它也必须由脚本生成：
+# 手抄 6 个格子的 success_step 分布正是 PREREG §10 禁止的事。
+# 走通判据与 cmh_analysis.py 同源：success_step == chain_len − 1（StepFuzzRunner.java:135/253）。
+mk_chains() {  # mk_chains <tree> <pair> <arm> <chain_len> <ss:ss:…> <fuzz:fuzz:…>
+  python3 - "$@" <<'PY'
+import csv, pathlib, sys
+tree, pair, arm, clen, sss, fuzzs = sys.argv[1:7]
+d = pathlib.Path(tree) / pair / arm
+d.mkdir(parents=True, exist_ok=True)
+cols = ["mode", "rep", "chain_index", "chain_sig", "vul_name", "chain_len",
+        "success_step", "fuzz_chain_time_ms"]
+rows = [{"mode": arm, "rep": i, "chain_index": 0, "chain_sig": f"sig-{pair[:4]}-{arm}",
+         "vul_name": "CVE-X", "chain_len": clen, "success_step": s, "fuzz_chain_time_ms": f}
+        for i, (s, f) in enumerate(zip(sss.split(":"), fuzzs.split(":")), start=1)]
+with (d / "chains.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=cols); w.writeheader(); w.writerows(rows)
+PY
+}
+mk_pair_trees() {  # mk_pair_trees <baseline> <current> <current_ss_for_pC_off>
+  local B="$1" C="$2" CSS="${3:-2}"
+  # analyse() 先跑，6 格都要有 summary.json；mechanism() 才读 chains.csv。
+  # 差值全 0，本组用例只关心链级对比。
+  mk_offsets "$B" 0 0 0
+  mk_offsets "$C" 0 0 0
+  for T in "$B" "$C"; do
+    mk_chains "$T" pA off  5 "3:3" "604000:603000"     # L=5,ss=3 -> 未走通（需 ss=4）
+    mk_chains "$T" pA full 5 "1:1" "602000:602000"
+    mk_chains "$T" pB off  3 "1:1" "640000:638000"
+    mk_chains "$T" pB full 3 "1:1" "626000:662000"
+    mk_chains "$T" pC off  4 "2:2" "604000:603000"
+    mk_chains "$T" pC full 4 "1:1" "602000:602000"
+  done
+  # current 的 pC/off 用传入的 ss 重造：ss=3 且 L=4 -> 走通
+  mk_chains "$C" pC off 4 "$CSS:$CSS" "604000:603000"
+}
+B="$WORK/base14"; C="$WORK/cur14"; mk_pair_trees "$B" "$C" 2
+python3 "$BA" --evidence "$C" --baseline "$B" --out "$WORK/14.json" \
+        --md "$WORK/14.md" --mechanism-md "$WORK/14-mech.md" >"$WORK/14.log" 2>&1
+check "--baseline 对比退出码 0" "$?" "0"
+[ -f "$WORK/14-mech.md" ] && ok "产出了 mechanism 片段" || bad "产出了 mechanism 片段"
+has "$WORK/14-mech.md" "success_step" "片段给出 success_step 分布"
+has "$WORK/14-mech.md" "走通" "  并给出走通计数"
+has "$WORK/14-mech.md" "chain_len" "  且带 chain_len（走通判据是 ss == chain_len−1，缺它无法复核）"
+check "  6 格全部走通数 = 0（baseline）" \
+  "$(python3 -c "
+import json,sys
+m=json.load(open(sys.argv[1]))['mechanism']
+print(sum(c['walked_baseline'] for c in m['cells']))" "$WORK/14.json")" "0"
+check "  6 格全部走通数 = 0（current）" \
+  "$(python3 -c "
+import json,sys
+m=json.load(open(sys.argv[1]))['mechanism']
+print(sum(c['walked_current'] for c in m['cells']))" "$WORK/14.json")" "0"
+has "$WORK/14-mech.md" "未改变任何" "两预算下都 0 走通时，结论句写「未改变任何一格」"
+nohas "$WORK/14-mech.md" "改变了至少" "  且不误报「改变了至少一格」"
+
+echo "== T-BA-15: 反向守卫 —— 预算真的改变了结果时，结论句必须改口 =="
+# 只断言"未改变"是不够的：把结论句写死成"未改变"也能让 T-BA-14 全绿。
+# 造一个 current 里 pC/off 走通（L=4, ss=3）的对照。
+B="$WORK/base15"; C="$WORK/cur15"; mk_pair_trees "$B" "$C" 3
+python3 "$BA" --evidence "$C" --baseline "$B" --out "$WORK/15.json" \
+        --md "$WORK/15.md" --mechanism-md "$WORK/15-mech.md" >/dev/null 2>&1
+check "有改变的 fixture 退出码 0" "$?" "0"
+check "  current 走通数 = 2（pC/off 两轮）" \
+  "$(python3 -c "
+import json,sys
+m=json.load(open(sys.argv[1]))['mechanism']
+print(sum(c['walked_current'] for c in m['cells']))" "$WORK/15.json")" "2"
+has "$WORK/15-mech.md" "改变了至少" "结论句改口为「改变了至少一格」"
+nohas "$WORK/15-mech.md" "未改变任何" "  且不再声称「未改变任何一格」"
+has "$WORK/15-mech.md" "pC" "  并点名是哪一格变了"
+
+echo "== T-BA-16: baseline 缺格 -> 硬失败（不得只比能比上的那几格）=="
+B="$WORK/base16"; C="$WORK/cur16"; mk_pair_trees "$B" "$C" 2
+rm -rf "$B/pB"
+python3 "$BA" --evidence "$C" --baseline "$B" --out "$WORK/16.json" \
+        --md "$WORK/16.md" --mechanism-md "$WORK/16-mech.md" >"$WORK/16.log" 2>&1
+RC=$?
+if [ "$RC" -ne 0 ]; then ok "baseline 缺格 -> 非零退出 (rc=$RC)"; else bad "baseline 缺格 -> 非零退出（rc=0）"; fi
+has "$WORK/16.log" "pB" "报错点名了缺的是哪一对"
+noent "$WORK/16.json" "不产出 JSON"
+noent "$WORK/16-mech.md" "不产出 mechanism 片段"
+
+echo "== T-BA-17: 撞预算标记 —— fuzz_chain_time ≥ 95% 预算才算「卡住」 =="
+# PREREG §1.2 的案例选择依据就是"60 s 预算真的卡住了"。D4 要复核的是同一件事在 600 s
+# 下是否仍然成立：若某一格根本没撞预算，那它放大预算后行为不变是**理所当然**的，
+# 不能算作"预算不是瓶颈"的证据。
+B="$WORK/base17"; C="$WORK/cur17"; mk_pair_trees "$B" "$C" 2
+# 把 pA/full 的 current 改成远未撞预算（17 s，实测 OmegaTester full 就是这种形态）
+mk_chains "$C" pA full 5 "1:1" "17000:17500"
+python3 "$BA" --evidence "$C" --baseline "$B" --budget-ms 600000 \
+        --out "$WORK/17.json" --md "$WORK/17.md" --mechanism-md "$WORK/17-mech.md" >/dev/null 2>&1
+check "撞预算 fixture 退出码 0" "$?" "0"
+check "  pA/full 标记为未撞预算" \
+  "$(python3 -c "
+import json,sys
+m=json.load(open(sys.argv[1]))['mechanism']
+c=[x for x in m['cells'] if x['pair']=='pA' and x['arm']=='full'][0]
+print(c['saturated_current'])" "$WORK/17.json")" "False"
+check "  pB/off（640000/638000 ms ≥ 570000）标记为撞预算" \
+  "$(python3 -c "
+import json,sys
+m=json.load(open(sys.argv[1]))['mechanism']
+c=[x for x in m['cells'] if x['pair']=='pB' and x['arm']=='off'][0]
+print(c['saturated_current'])" "$WORK/17.json")" "True"
+has "$WORK/17-mech.md" "未撞预算" "片段点出有格子未撞预算"
+has "$WORK/17-mech.md" "理所当然" "  并说明这种格子的「不变」不能当作证据"
+
+echo "== T-BA-18: 基线与当前轮数不同时，必须比走通**比例**而不是走通**计数** =="
+# 真实情形正是如此：D3 每格 n=20 或 40，D4 每格只有 n=2。若按计数比较，
+# 基线走通 2/40 与当前走通 1/2 会被判成"改变了"，而两者的比例都是 0.5、其实没变。
+# 变异测试 M16（把 walk_fraction 比较换成 walked 计数比较）曾 137/137 全绿，
+# 就是因为 T-BA-14/15 的 fixture 里基线与当前轮数恰好相同。
+B="$WORK/base18"; C="$WORK/cur18"; mk_pair_trees "$B" "$C" 2
+# pA/off：基线 4 轮走通 2（比例 0.5），当前 2 轮走通 1（比例 0.5）—— 计数 2≠1，比例相同
+mk_chains "$B" pA off 4 "3:3:2:2" "604000:603000:604000:603000"
+mk_chains "$C" pA off 4 "3:2"     "604000:603000"
+python3 "$BA" --evidence "$C" --baseline "$B" --out "$WORK/18.json" \
+        --md "$WORK/18.md" --mechanism-md "$WORK/18-mech.md" >/dev/null 2>&1
+check "轮数不等的 fixture 退出码 0" "$?" "0"
+check "  pA/off 基线走通 2/4" \
+  "$(python3 -c "
+import json,sys
+c=[x for x in json.load(open(sys.argv[1]))['mechanism']['cells']
+   if x['pair']=='pA' and x['arm']=='off'][0]
+print(f\"{c['walked_baseline']}/{c['baseline']['n']}\")" "$WORK/18.json")" "2/4"
+check "  pA/off 当前走通 1/2" \
+  "$(python3 -c "
+import json,sys
+c=[x for x in json.load(open(sys.argv[1]))['mechanism']['cells']
+   if x['pair']=='pA' and x['arm']=='off'][0]
+print(f\"{c['walked_current']}/{c['current']['n']}\")" "$WORK/18.json")" "1/2"
+check "  比例相同（0.5 = 0.5）故 changed = False" \
+  "$(python3 -c "
+import json,sys
+c=[x for x in json.load(open(sys.argv[1]))['mechanism']['cells']
+   if x['pair']=='pA' and x['arm']=='off'][0]
+print(c['changed'])" "$WORK/18.json")" "False"
+has "$WORK/18-mech.md" "未改变任何" "结论句仍是「未改变任何一格」（计数 2≠1 不算改变）"
+nohas "$WORK/18-mech.md" "改变了至少" "  不因计数不等而误报「改变了至少一格」"
+
+echo "== T-BA-19: 基线与当前各按**自己的**预算判定撞线，不共用阈值 =="
+# D3 是 60 s 预算、D4 是 600 s。若两侧共用 600 s 的阈值，基线那些跑了 68 s 的链
+# （在 60 s 预算下明明是撞线的）会被判成"未撞预算"，而这个字段会写进 JSON。
+B="$WORK/base19"; C="$WORK/cur19"; mk_pair_trees "$B" "$C" 2
+mk_chains "$B" pA off 5 "3:3" "68000:68000"      # 基线：68 s 对 60 s 预算 -> 撞线
+mk_chains "$C" pA off 5 "3:3" "604000:604000"    # 当前：604 s 对 600 s 预算 -> 撞线
+sat() { python3 -c "
+import json,sys
+c=[x for x in json.load(open(sys.argv[1]))['mechanism']['cells']
+   if x['pair']=='pA' and x['arm']=='off'][0]
+print(c[sys.argv[2]]['saturated'])" "$1" "$2"; }
+python3 "$BA" --evidence "$C" --baseline "$B" --budget-ms 600000 --baseline-budget-ms 60000 \
+        --out "$WORK/19.json" --md "$WORK/19.md" --mechanism-md "$WORK/19-mech.md" >/dev/null 2>&1
+check "分预算 fixture 退出码 0" "$?" "0"
+check "  基线 68000 ms 对 60 s 预算 -> 撞线" "$(sat "$WORK/19.json" baseline)" "True"
+check "  当前 604000 ms 对 600 s 预算 -> 撞线" "$(sat "$WORK/19.json" current)" "True"
+check "  JSON 记下基线预算 60000" "$(jv "$WORK/19.json" mechanism.baseline_budget_ms)" "60000"
+check "  JSON 记下当前预算 600000" "$(jv "$WORK/19.json" mechanism.budget_ms)" "600000"
+has "$WORK/19-mech.md" "60000" "片段写出基线预算"
+has "$WORK/19-mech.md" "600000" "片段写出当前预算"
+# 反向：把基线预算误设成 600000，同一批链就该判成未撞线（证明这个字段真由参数驱动，
+# 而不是被写死成 True）
+python3 "$BA" --evidence "$C" --baseline "$B" --budget-ms 600000 --baseline-budget-ms 600000 \
+        --out "$WORK/19b.json" --md "$WORK/19b.md" >/dev/null 2>&1
+check "基线预算误设 600000 时 -> 基线判为未撞线" "$(sat "$WORK/19b.json" baseline)" "False"
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]
