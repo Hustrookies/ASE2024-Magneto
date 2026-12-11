@@ -351,6 +351,7 @@ def collect(mode_dir, mode, reps, allow_jsonl_fallback=False, allow_partial_reps
         if report:
             info["analysis_time_ms"] = report.get("analysisTime")
             info["fuzz_time_ms"] = report.get("fuzzTime")
+            info["total_time_ms"] = report.get("totalTime")
             info["total_success_step"] = report.get("totalSuccessStep")
 
             for ci, chain in enumerate(report.get("fuzzChainList") or []):
@@ -449,9 +450,17 @@ def main():
             "fallback_log": 'occurrences of "the gpt answer:" in run.log — 含缓存命中，偏高，不可跨模式比较',
         },
         "per_rep": per_rep,
+        # 三项耗时都留着，虽然 totalTime ≈ analysisTime + fuzzTime：D4（生产预算对照）的
+        # 验收要求四项指标各含均值 ± 标准差、且 analysisTime **单列**——它是投影机制的
+        # 开销所在，必须能与 fuzzTime 分开看。让差值可由两个已入库字段复核，
+        # 也好过只留一个总数、事后再去翻 12 份 report.json 手抄（PREREG §10 禁止手抄）。
         "across_reps": {
             "total_success_step": stat_block([r["total_success_step"] for r in ok_reps
                                               if r.get("total_success_step") is not None]),
+            "total_time_ms": stat_block([r["total_time_ms"] for r in ok_reps
+                                         if r.get("total_time_ms") is not None]),
+            "analysis_time_ms": stat_block([r["analysis_time_ms"] for r in ok_reps
+                                            if r.get("analysis_time_ms") is not None]),
             "fuzz_time_ms": stat_block([r["fuzz_time_ms"] for r in ok_reps
                                         if r.get("fuzz_time_ms") is not None]),
             "llm_calls": stat_block([r["llm_calls"] for r in ok_reps

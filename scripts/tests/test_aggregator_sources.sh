@@ -179,6 +179,81 @@ python3 "$AGG" --mode-dir "$WORK/scan" --mode full --reps 1 >/dev/null 2>&1
 G2=$(python3 -c 'import json;print(json.load(open("'"$WORK"'/scan/summary.json"))["per_rep"][0]["log_gpt_answers"])')
 check "压缩后 log_gpt_answers 不变" "$G2" "$G1"
 
+echo "== T4: summary.json 必须跨轮聚合 totalTime 与 analysisTime（B3 验收标准 7 的输入）=="
+# D4（生产预算对照）的验收要求四项指标各含**均值 ± 标准差**、且 analysisTime **单列**：
+# totalTime / analysisTime / fuzzTime / LLM 请求数。而 across_reps 目前只有
+# total_success_step / fuzz_time_ms / llm_calls —— analysisTime 只进了 per_rep、
+# 从未跨轮聚合，totalTime 更是**根本没被读取**（report.json 里有，聚合器没取）。
+# 不改聚合器就只能从 12 份 report.json 手抄，而 PREREG §10 明令 RESULTS.md 的数字
+# **不得手抄**（本项目已两次因凭印象写数字出错：B0 的"Tests run 158"、B2 的"559 项断言"）。
+#
+# 手算参照（样本标准差 n−1）：
+#   analysisTime 1000/2000/3000 -> mean 2000, sd 1000
+#   fuzzTime     2000/4000/6000 -> mean 4000, sd 2000（既有字段，回归守卫）
+#   totalTime    3000/6000/9000 -> mean 6000, sd 3000
+set_report_times() {  # set_report_times <rep_dir> <analysisTime> <fuzzTime> <totalTime>
+  python3 - "$@" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1]) / "output" / "report.json"
+d = json.loads(p.read_text())
+d["analysisTime"], d["fuzzTime"], d["totalTime"] = (int(x) for x in sys.argv[2:5])
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+}
+drop_report_key() {  # drop_report_key <rep_dir> <key>
+  python3 - "$@" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1]) / "output" / "report.json"
+d = json.loads(p.read_text())
+d.pop(sys.argv[2], None)
+p.write_text(json.dumps(d, ensure_ascii=False))
+PY
+}
+# jv <summary.json> <点号路径>；数字段按下标取。缺键时打印 <MISSING> 而不是抛 traceback：
+# RED 阶段键本来就不存在，噪声会盖住"失败的到底是哪一条"。
+jv() { python3 -c '
+import json, sys
+cur = json.load(open(sys.argv[1]))
+try:
+    for k in sys.argv[2].split("."):
+        cur = cur[int(k)] if k.lstrip("-").isdigit() else cur[k]
+except (KeyError, IndexError, TypeError):
+    cur = "<MISSING>"
+print(cur)' "$1" "$2"; }
+
+W="$WORK/t4"; mkdir -p "$W"
+for i in 1 2 3; do make_rep "$W/rep$i"; done
+set_report_times "$W/rep1" 1000 2000 3000
+set_report_times "$W/rep2" 2000 4000 6000
+set_report_times "$W/rep3" 3000 6000 9000
+python3 "$AGG" --mode-dir "$W" --mode full --reps 3 >"$WORK/t4.log" 2>&1
+check "T4 聚合退出码 0" "$?" "0"
+S="$W/summary.json"
+check "  per_rep[0].total_time_ms = 3000（totalTime 被读进来了）" "$(jv "$S" per_rep.0.total_time_ms)" "3000"
+check "  per_rep[2].total_time_ms = 9000" "$(jv "$S" per_rep.2.total_time_ms)" "9000"
+check "  across_reps.total_time_ms.n = 3" "$(jv "$S" across_reps.total_time_ms.n)" "3"
+check "  across_reps.total_time_ms.mean = 6000.0" "$(jv "$S" across_reps.total_time_ms.mean)" "6000.0"
+check "  across_reps.total_time_ms.stdev = 3000.0" "$(jv "$S" across_reps.total_time_ms.stdev)" "3000.0"
+check "  across_reps.analysis_time_ms.n = 3（此前只在 per_rep 里）" "$(jv "$S" across_reps.analysis_time_ms.n)" "3"
+check "  across_reps.analysis_time_ms.mean = 2000.0" "$(jv "$S" across_reps.analysis_time_ms.mean)" "2000.0"
+check "  across_reps.analysis_time_ms.stdev = 1000.0" "$(jv "$S" across_reps.analysis_time_ms.stdev)" "1000.0"
+# 回归守卫：新增两个块不得动到既有字段。只断言新字段存在是不够的——
+# 把 across_reps 整个换成新字典也能让上面全绿。
+check "  既有 fuzz_time_ms.mean 仍 = 4000.0" "$(jv "$S" across_reps.fuzz_time_ms.mean)" "4000.0"
+check "  既有 total_success_step.n 仍 = 3" "$(jv "$S" across_reps.total_success_step.n)" "3"
+check "  既有 llm_calls.mean 仍 = 7.0" "$(jv "$S" across_reps.llm_calls.mean)" "7.0"
+
+# report.json 缺 totalTime（老批次产物）-> 不得崩，该指标 n=0 而不是伪造一个数。
+# 这条比"新增字段"更要紧：B2 的 36 个 mode-dir 与 D3 的 15 个都是旧聚合器产出的，
+# 重新聚合时若因缺键崩掉，就等于把已入库的证据变成不可再生成的。
+W2="$WORK/t4b"; mkdir -p "$W2"; make_rep "$W2/rep1"; drop_report_key "$W2/rep1" totalTime
+python3 "$AGG" --mode-dir "$W2" --mode full --reps 1 >"$WORK/t4b.log" 2>&1
+check "缺 totalTime 时退出码仍为 0" "$?" "0"
+check "  per_rep[0].total_time_ms = None（不是 0）" "$(jv "$W2/summary.json" per_rep.0.total_time_ms)" "None"
+check "  across_reps.total_time_ms.n = 0" "$(jv "$W2/summary.json" across_reps.total_time_ms.n)" "0"
+check "  across_reps.total_time_ms.mean = None" "$(jv "$W2/summary.json" across_reps.total_time_ms.mean)" "None"
+if grep -q 'Traceback' "$WORK/t4b.log"; then bad "  无 Python traceback"; else ok "  无 Python traceback"; fi
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]
