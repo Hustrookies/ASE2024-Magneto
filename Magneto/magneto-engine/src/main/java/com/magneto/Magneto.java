@@ -12,6 +12,7 @@ import com.magneto.fuzz.FuzzClassLoader;
 import com.magneto.fuzz.result.FuzzChainResultWrapper;
 import com.magneto.fuzz.runner.StepFuzzRunner;
 import com.magneto.gpt.GPTSolver;
+import com.magneto.gpt.LlmCallLedger;
 import com.magneto.report.ReportGenerator;
 import com.magneto.report.html.HTMLReportGenerator;
 import com.magneto.report.json.JSONReportGenerator;
@@ -282,9 +283,20 @@ public class Magneto {
 
             // opt-in 度量：真实 LLM API 请求数。默认不写，保证 off 模式产物与基线一致。
             // 需要跨模式可比的成本指标时以 -Dmagneto.llm.calls.metric=true 开启。
+            // 三个文件同一开关、同一目录，口径可互相校验：
+            //   llm-calls.txt + feedback-llm-calls.txt = 真实请求总数（两者互斥，SPEC2 §3.4 铁律）
             if (Boolean.getBoolean("magneto.llm.calls.metric")) {
-                FileUtil.writeUtf8String(String.valueOf(GPTSolver.getTotalAskCount()),
+                FileUtil.writeUtf8String(String.valueOf(LlmCallLedger.getTotalAskCount()),
                         FileUtil.file(GlobalConfiguration.OUTPUT_DIR_PATH, "llm-calls.txt"));
+                // 反馈请求单独成文件：混进 llm-calls.txt 会让 k=3 臂带上 k=0 臂没有的请求，
+                // 重现阶段 A bug #7（两臂口径不同 → 跨臂比较无意义）。
+                FileUtil.writeUtf8String(String.valueOf(LlmCallLedger.getTotalFeedbackAskCount()),
+                        FileUtil.file(GlobalConfiguration.OUTPUT_DIR_PATH, "feedback-llm-calls.txt"));
+                // 缓存命中不是真实请求（不发 API、不计费），故不进上面任何一个文件；
+                // 但必须可见，否则「重试跑了却没花钱」会看起来像计数漏了。
+                FileUtil.writeUtf8String(LlmCallLedger.getCacheHitCount() + System.lineSeparator()
+                                + LlmCallLedger.getFeedbackCacheHitCount(),
+                        FileUtil.file(GlobalConfiguration.OUTPUT_DIR_PATH, "feedback-cache-hits.txt"));
             }
 
             return fuzzChainResults;

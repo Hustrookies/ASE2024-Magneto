@@ -6,6 +6,7 @@ import cn.hutool.extra.spring.SpringUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.magneto.config.ConfigProperty;
+import com.magneto.config.GlobalConfiguration;
 import com.magneto.staticanalysis.MethodCall;
 import lombok.extern.slf4j.Slf4j;
 
@@ -29,12 +30,25 @@ public class GPTSolver {
 
     private int askCount = 0;
 
-    /** 全进程真实 API 请求数（缓存命中不计）。仅在 -Dmagneto.llm.calls.metric=true 时落盘。 */
-    private static final java.util.concurrent.atomic.AtomicInteger TOTAL_ASK_COUNT =
-            new java.util.concurrent.atomic.AtomicInteger();
+    /**
+     * 反馈 scope 标志（SPEC2 §3.4）。为真期间发出的每个真实请求都算**反馈成本**，
+     * 包括重试时那次「带着精炼后的约束重新问一遍种子」的请求——它虽然不是 Diagnoser/Refiner
+     * 发出的，但它是闭环引起的；若归到基线口径，k=3 臂的 llm-calls.txt 就会大于 k=0 臂，
+     * 两臂成本比较重新变得无意义（阶段 A bug #7）。
+     *
+     * <p>调用方必须在 try/finally 里复位，否则同一 solver 后续步骤的请求会被全部误记成反馈。
+     */
+    private boolean feedbackScope = false;
 
+    /**
+     * 全进程真实 API 请求数（缓存命中不计）。仅在 -Dmagneto.llm.calls.metric=true 时落盘。
+     *
+     * <p>⚠️ B4 起语义**收窄**：不再包含反馈 scope 内的请求。反馈请求数走
+     * {@link LlmCallLedger#getTotalFeedbackAskCount()}，落盘到 output/feedback-llm-calls.txt。
+     * 两者互斥，之和才是真实请求总数。
+     */
     public static int getTotalAskCount() {
-        return TOTAL_ASK_COUNT.get();
+        return LlmCallLedger.getTotalAskCount();
     }
 
     private static final Map<String, Pair<String, String>> QUERY_RECORD_MAP = new HashMap<>(); // prompt string ---> (prompt, answer)
@@ -58,8 +72,13 @@ public class GPTSolver {
                 .withProjectedConstraints(projectedConstraints);
         String prompt = generator.generate(abstractMethodPrompt);
 
+        // prompt 落盘（-Dmagneto.prompt.dump=true 时）。GlobalConfiguration 只在这一处出现：
+        // LlmCallLedger 刻意不引用它，否则那个类无法单测。
+        LlmCallLedger.dumpPromptIfEnabled(prompt, feedbackScope, GlobalConfiguration.OUTPUT_DIR);
+
         // firstly get GPT answer from cache
         if (QUERY_RECORD_MAP.containsKey(prompt)) {
+            LlmCallLedger.recordCacheHit(feedbackScope);
             return QUERY_RECORD_MAP.get(prompt);
         }
 
@@ -67,7 +86,7 @@ public class GPTSolver {
         String answer = null;
         if (CONFIG_PROPERTY.getEnableGpt()) {
             askCount++;
-            TOTAL_ASK_COUNT.incrementAndGet();
+            LlmCallLedger.recordRealRequest(feedbackScope);
             answer = gptServer.askGPT(prompt);
         }
 
@@ -79,9 +98,25 @@ public class GPTSolver {
         return new Pair<>(prompt, answer);
     }
 
-    /** 本实例真实发出的 LLM 请求次数（缓存命中不计），用于步骤级埋点的 llm_calls。 */
+    /**
+     * 本实例真实发出的 LLM 请求次数（缓存命中不计），用于步骤级埋点的 llm_calls。
+     *
+     * <p>⚠️ 这是**步骤活动量**，不是成本口径：反馈重试期间的请求也计在这里，
+     * 所以 k=3 臂的 llm_calls 会大于 k=0 臂——那是应该的，一步里确实多问了几次。
+     * 要比成本请读 {@code output/llm-calls.txt} 与 {@code output/feedback-llm-calls.txt}，
+     * 那两个文件由 {@link LlmCallLedger} 保证互斥。
+     */
     public int getAskCount() {
         return askCount;
+    }
+
+    /** 进入/离开反馈 scope。调用方必须在 try/finally 里成对使用。 */
+    public void setFeedbackScope(boolean feedbackScope) {
+        this.feedbackScope = feedbackScope;
+    }
+
+    public boolean isFeedbackScope() {
+        return feedbackScope;
     }
 
     public void addGPTAnswerCache(Pair<String, String> gptAnswer) {
