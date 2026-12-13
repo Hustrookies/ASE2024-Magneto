@@ -7,6 +7,19 @@
 #       --out <输出根目录> [--reps N] [--first-rep N] [--fuzz-time MS] [--chains N] [--retry N]
 #       [--skip-fuzz] [--jar <jar 路径>] [--groundtruth <路径>]
 #       [--no-inject-constraints] [--tag <子目录名>]
+#       [--feedback-retries N] [--feedback-k N] [--feedback-store-path P]
+#       [--feedback-constraints-max N] [--dump-prompts]
+#
+# --feedback-retries N     B4 反馈闭环：断点步骤完整 fuzz 失败后的「诊断→精炼→检索→重试」
+#                          上限（SPEC2 §3.4）。**不传则一个 config.feedback-* 键都不写**，
+#                          properties 与本脚本改动前字节一致。N>0 只在 --mode full 下生效：
+#                          闭环只挂在投影激活的断点步骤上，off/classify 不进该路径，
+#                          拿 off 臂做等价性验证恒真、毫无意义。
+# --feedback-k N           Experience Store 的 Top-k 检索条数（默认 3，须 ≥1）。
+# --feedback-store-path P  Experience Store 的 JSONL 位置；不传则落在 output/ 下。
+# --feedback-constraints-max N  Constraint Refiner 单次输出上限（默认 5，须 ≥1）。
+# --dump-prompts           把每个生成的 prompt 落进 output/prompts/<sha256前16位>.txt
+#                          （反馈 prompt 加 .feedback 中缀）。纯观测，不改 fuzz 行为。
 #
 # --first-rep              本轮从第几号 rep 开始写，默认 1。配合 --reps 1 使用，
 #                          使「一次调用 = 一个 rep」，从而让 batch_runner 能在 rep 粒度上
@@ -49,6 +62,21 @@ JAR="${MAGNETO_FROZEN_JAR:-$REPO_ROOT/Magneto/magneto-engine/target/magneto-engi
 GROUNDTRUTH="$REPO_ROOT/Magneto/groundtruth"
 INJECT=1
 TAG=""
+# B4 反馈闭环开关（SPEC2 §3.4）。默认**空串**而非 0：空串表示「未指定」，
+# 此时一个 config.feedback-* 键都不写，properties 与本脚本改动前字节一致——
+# 这是 B4 验收第 5 条「k=0 时与 f18be25f 等价」证据链的第一环。
+FEEDBACK_RETRIES=""
+FEEDBACK_K=""
+FEEDBACK_STORE_PATH=""
+FEEDBACK_CONSTRAINTS_MAX=""
+DUMP_PROMPTS=0
+
+# 选项给了但取值为空，几乎一定是调用方的变量没展开（--feedback-retries "$K" 而 K 未设）。
+# 静默当成「未指定」会让一个本该 k=3 的臂按 k=0 跑完，批次照常全绿、触发计数恒为 0，
+# 报告只能写「机制未生效」却查不出原因。故在解析期就响亮失败。
+need_val() {
+  [[ -n "${2-}" ]] || { echo "$1 需要一个非空取值" >&2; exit 2; }
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -66,6 +94,11 @@ while [[ $# -gt 0 ]]; do
     --groundtruth) GROUNDTRUTH="$2"; shift 2 ;;
     --no-inject-constraints) INJECT=0; shift ;;
     --tag)         TAG="$2"; shift 2 ;;
+    --feedback-retries)         need_val "$1" "${2-}"; FEEDBACK_RETRIES="$2"; shift 2 ;;
+    --feedback-k)               need_val "$1" "${2-}"; FEEDBACK_K="$2"; shift 2 ;;
+    --feedback-store-path)      need_val "$1" "${2-}"; FEEDBACK_STORE_PATH="$2"; shift 2 ;;
+    --feedback-constraints-max) need_val "$1" "${2-}"; FEEDBACK_CONSTRAINTS_MAX="$2"; shift 2 ;;
+    --dump-prompts)             DUMP_PROMPTS=1; shift ;;
     # 打印头部注释块本身，不写死行号——写死的范围会随注释增删静默截断
     -h|--help)     awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -97,6 +130,30 @@ case "$MODE" in
   *) echo "--mode must be off|classify|full, got: $MODE" >&2; exit 2 ;;
 esac
 
+# B4 反馈开关的取值校验。空串 = 未指定 = 不写 property，是合法的（选项给了却取值为空
+# 已由 need_val 在解析期挡下，不会走到这里）；一旦给了值就必须是纯十进制非负整数。
+# *[!0-9]* 同时挡住 "-1"（负号不在 0-9 内）与 "0x3"（x 不在 0-9 内）。
+for pair in "--feedback-retries:$FEEDBACK_RETRIES" "--feedback-k:$FEEDBACK_K" \
+            "--feedback-constraints-max:$FEEDBACK_CONSTRAINTS_MAX"; do
+  name="${pair%%:*}"; val="${pair#*:}"
+  [[ -z "$val" ]] && continue
+  case "$val" in
+    *[!0-9]*) echo "$name 需为非负整数，收到: '$val'" >&2; exit 2 ;;
+  esac
+done
+# Top-0 检索与「单次最多加 0 条约束」都让闭环退化成空转，而触发计数照常 ≥1，
+# 报告会被迫写成「机制未生效」却查不出原因。在生成期挡掉。
+[[ -z "$FEEDBACK_K"               || $((10#$FEEDBACK_K)) -ge 1 ]] \
+  || { echo "--feedback-k 需 ≥1（Top-0 检索无意义），收到: $FEEDBACK_K" >&2; exit 2; }
+[[ -z "$FEEDBACK_CONSTRAINTS_MAX" || $((10#$FEEDBACK_CONSTRAINTS_MAX)) -ge 1 ]] \
+  || { echo "--feedback-constraints-max 需 ≥1，收到: $FEEDBACK_CONSTRAINTS_MAX" >&2; exit 2; }
+# --feedback-retries > 0 只在 --mode full 下有意义：闭环挂在「投影激活的断点步骤」上，
+# off / classify 模式根本不产生断点，重试分支永远进不去（B4 验收第 5 条那句 ⚠️ 的由来）。
+if [[ -n "$FEEDBACK_RETRIES" && $((10#$FEEDBACK_RETRIES)) -gt 0 && "$MODE" != "full" ]]; then
+  echo "WARNING: --feedback-retries=$FEEDBACK_RETRIES 在 --mode=$MODE 下不会生效——" >&2
+  echo "         反馈闭环只挂在 full 模式的断点步骤上，off/classify 不进该路径。" >&2
+fi
+
 [[ -f "$JAR" ]] || { echo "jar not found: $JAR (run mvn package first)" >&2; exit 1; }
 [[ -d "$PROJECT" ]] || { echo "project dir not found: $PROJECT" >&2; exit 1; }
 [[ -d "$GROUNDTRUTH" ]] || { echo "groundtruth dir not found: $GROUNDTRUTH" >&2; exit 1; }
@@ -126,6 +183,10 @@ FUZZ_ARGS=()
 # 上限建议 1500m —— 本机仅约 1 GB 可用内存，抬到 2g 会把宿主机推进 swap。
 JVM_OPTS=(-Dmagneto.llm.calls.metric=true)
 [[ -n "${MAGNETO_XMX:-}" ]] && JVM_OPTS+=("-Xmx$MAGNETO_XMX")
+# prompt 落盘：文件名取 sha256(prompt) 前 16 位，于是「两个 prompt 集合是否相等」
+# 退化成 ls 比较。B4 验收第 5 条拿它与 f18be25f 的快照做 diff，靠的就是这一点。
+# 默认关闭，保证未开启时产物与基线一致。
+[[ $DUMP_PROMPTS -eq 1 ]] && JVM_OPTS+=("-Dmagneto.prompt.dump=true")
 
 # 溯源元数据：聚合脚本用 jar-sha256.txt 做跨 rep 一致性校验，不一致直接拒绝出数据。
 JAR_SHA256="$(sha256sum "$JAR" | awk '{print $1}')"
@@ -151,6 +212,13 @@ for ((rep = FIRST_REP; rep <= LAST_REP; rep++)); do
     [[ -n "${MAGNETO_GPT_MODEL:-}" ]] && echo "config.gpt-model-name=$MAGNETO_GPT_MODEL"
     # 消融开关：--no-inject-constraints 时只跳过、不注入约束
     [[ $INJECT -eq 0 ]] && echo "config.projection-inject-constraints=false"
+    # B4 反馈闭环开关（SPEC2 §3.4）。未指定就一个键都不写，使 k=0 臂的 properties
+    # 与本脚本改动前字节一致；显式传 --feedback-retries 0 则会写出 0，
+    # 让「这一臂确实是 k=0」在产物里可查，而不是靠"没写就是默认"去推。
+    [[ -n "$FEEDBACK_RETRIES" ]]         && echo "config.feedback-max-retries=$FEEDBACK_RETRIES"
+    [[ -n "$FEEDBACK_K" ]]               && echo "config.feedback-experience-k=$FEEDBACK_K"
+    [[ -n "$FEEDBACK_STORE_PATH" ]]      && echo "config.feedback-store-path=$FEEDBACK_STORE_PATH"
+    [[ -n "$FEEDBACK_CONSTRAINTS_MAX" ]] && echo "config.feedback-constraints-max=$FEEDBACK_CONSTRAINTS_MAX"
   } > "$RUN_DIR/application.properties"
   chmod 600 "$RUN_DIR/application.properties"
   echo "$JAR_SHA256" > "$RUN_DIR/jar-sha256.txt"
