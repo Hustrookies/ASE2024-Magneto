@@ -188,6 +188,69 @@ public class StepRecordTest {
         assertTrue(line.startsWith("{") && line.endsWith("}"));
     }
 
+    /**
+     * 拷贝逻辑抽成 StepRecord 的方法而不是散在 StepFuzzRunner 里，是因为 StepFuzzRunner
+     * 的静态初始化需要 Spring 上下文、无法单测；而"三个字段有没有拷错"恰恰是
+     * 埋点最容易静默出错的地方（少拷一个，CSV 里就是恒 false / 恒 0）。
+     */
+    @Test
+    public void anUntouchedFeedbackStateCopiesAsZeroAndNull() {
+        StepRecord r = record();
+
+        r.applyFeedback(new com.magneto.feedback.FeedbackState());
+
+        JSONObject json = JSONUtil.parseObj(r.toJsonLine());
+        assertEquals(Boolean.FALSE, json.getBool("feedback_triggered"));
+        assertEquals(0, json.getInt("feedback_retries").intValue());
+        assertNull(json.getStr("feedback_category"));
+    }
+
+    @Test
+    public void aFeedbackStateIsCopiedFieldByFieldIntoTheRecord() {
+        StepRecord r = record();
+        com.magneto.feedback.FeedbackState state = new com.magneto.feedback.FeedbackState();
+        state.setTriggered(true);
+        state.setRetries(3);
+        state.setLastCategory(FailureCategory.TIMEOUT);
+        state.setFlipped(true);
+
+        r.applyFeedback(state);
+
+        JSONObject json = JSONUtil.parseObj(r.toJsonLine());
+        assertEquals("triggered 必须拷进 feedback_triggered", Boolean.TRUE, json.getBool("feedback_triggered"));
+        assertEquals("retries 必须拷进 feedback_retries", 3, json.getInt("feedback_retries").intValue());
+        assertEquals("lastCategory 必须拷进 feedback_category", "TIMEOUT", json.getStr("feedback_category"));
+    }
+
+    /** flipped 不进 StepRecord（SPEC2 §3.5 只给了 3 个字段），它走 feedback-trigger-count.txt。 */
+    @Test
+    public void theFlipFlagIsNotSmuggledIntoTheStepRecord() {
+        StepRecord r = record();
+        com.magneto.feedback.FeedbackState state = new com.magneto.feedback.FeedbackState();
+        state.setTriggered(true);
+        state.setRetries(1);
+        state.setFlipped(true);
+
+        r.applyFeedback(state);
+
+        JSONObject json = JSONUtil.parseObj(r.toJsonLine());
+        assertEquals("字段集必须仍是 12 + 3", 15, json.keySet().size());
+        assertFalseMsg(json.containsKey("feedback_flipped"), "不得私自增加第 4 个 feedback 字段");
+    }
+
+    /** null state 表示这一步根本没进闭环，必须等价于一个全初值的 state。 */
+    @Test
+    public void aNullFeedbackStateIsTreatedAsUntouched() {
+        StepRecord r = record();
+
+        r.applyFeedback(null);
+
+        JSONObject json = JSONUtil.parseObj(r.toJsonLine());
+        assertEquals(Boolean.FALSE, json.getBool("feedback_triggered"));
+        assertEquals(0, json.getInt("feedback_retries").intValue());
+        assertNull(json.getStr("feedback_category"));
+    }
+
     private static void assertFalseMsg(boolean condition, String message) {
         assertEquals(message, false, condition);
     }

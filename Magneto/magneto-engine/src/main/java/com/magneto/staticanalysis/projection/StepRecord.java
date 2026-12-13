@@ -3,6 +3,7 @@ package com.magneto.staticanalysis.projection;
 import cn.hutool.json.JSONConfig;
 import cn.hutool.json.JSONObject;
 import com.magneto.feedback.FailureCategory;
+import com.magneto.feedback.FeedbackState;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -56,6 +57,29 @@ public class StepRecord {
 
     /** SPEC2 §3.5：末次诊断的失败类别。未触发时为 null，序列化成 JSON null（不省略键）。 */
     private FailureCategory feedbackCategory;
+
+    /**
+     * 把反馈闭环的单步状态拷进 SPEC2 §3.5 的三个字段。
+     *
+     * <p>抽成方法而不是散在 {@code StepFuzzRunner} 的埋点块里：StepFuzzRunner 的静态初始化
+     * 需要 Spring 上下文、无法单测，而"三个字段有没有拷错"恰恰是埋点最容易静默出错的地方
+     * ——少拷一个，CSV 里就是恒 false / 恒 0，而聚合结果看起来完全正常。
+     *
+     * <p>{@code state == null} 表示这一步根本没进闭环，等价于一个全初值的 state。
+     * 注意 {@code flipped} **不进** StepRecord：§3.5 只给了 3 个字段，翻转次数走
+     * {@code feedback-trigger-count.txt} 的第 5 列。
+     */
+    public void applyFeedback(FeedbackState state) {
+        if (state == null) {
+            this.feedbackTriggered = false;
+            this.feedbackRetries = 0;
+            this.feedbackCategory = null;
+            return;
+        }
+        this.feedbackTriggered = state.isTriggered();
+        this.feedbackRetries = state.getRetries();
+        this.feedbackCategory = state.getLastCategory();
+    }
 
     public String toJsonLine() {
         JSONObject json = new JSONObject(JSON_CONFIG);

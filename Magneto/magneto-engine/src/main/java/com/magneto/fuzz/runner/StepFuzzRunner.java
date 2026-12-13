@@ -7,6 +7,7 @@ import com.magneto.config.ConfigProperty;
 import com.magneto.config.GlobalConfiguration;
 import com.magneto.config.ProjectContext;
 import com.magneto.config.ProjectionMode;
+import com.magneto.feedback.*;
 import com.magneto.fuzz.Evaluator;
 import com.magneto.fuzz.FuzzAnalysis;
 import com.magneto.fuzz.FuzzClassLoader;
@@ -69,10 +70,63 @@ public class StepFuzzRunner extends FuzzRunner {
 
     private MethodCallChain chain;
 
+    // ---- B4 反馈闭环（SPEC2 §3.3 / §3.4）。maxRetries 默认 0，此时下面这些字段全部惰性、
+    //      不产生任何文件、不改变任何 prompt，行为与基线 f18be25f 一致 ----
+    private final int feedbackMaxRetries = CONFIG_PROPERTY.getFeedbackMaxRetries();
+
+    private final boolean feedbackActive = feedbackMaxRetries > 0;
+
+    /**
+     * fuzzing() 在 feedbackActive 时写入的末次诊断信号。
+     *
+     * <p>为什么必须在这里捕获：fuzzing() 失败时返回 null，而它在返回之前已经把末次的
+     * Seed 与 InvokeMethodResult 丢掉了。SPEC2 §3.2 的 diagnose(seed, result, constraints)
+     * 需要这两样东西，不捕获的话诊断器永远只能收到 (null, null)，也就永远只会判
+     * COMPILE_ERROR —— 闭环会"跑起来"但学到的是错的类别。
+     */
+    private Seed lastFuzzSeed;
+
+    private InvokeMethodResult lastInvokeResult;
+
+    /** 每 run 一份（StepFuzzRunner 在 Magneto.java L263 的链循环外构造一次），故经验能跨链积累。 */
+    private FeedbackRetryLoop feedbackLoop;
+
     public StepFuzzRunner(ProjectContext context) {
         this.context = context;
         this.instrumentedFuzzLoader = (FuzzClassLoader) context.getInstrumentedFuzzClassLoader();
         this.fuzzLoader = context.getFuzzClassLoader();
+    }
+
+    /**
+     * 把 fuzzing() 的返回值连同它刚留下的诊断信号包成 AttemptOutcome。
+     *
+     * <p>fuzzing() 失败时返回 null，而它在返回之前已经把末次的 Seed 与 InvokeMethodResult
+     * 丢掉了——那两个字段就是为补上这一环而存在的。成功时信号也一并带上，
+     * 使 AttemptOutcome 的契约（结果 + 末次信号）在两种情况下都成立。
+     */
+    private AttemptOutcome<Pair<FuzzResult, Context>> captureOutcome(Pair<FuzzResult, Context> result) {
+        return result == null
+                ? AttemptOutcome.<Pair<FuzzResult, Context>>failure(lastFuzzSeed, lastInvokeResult)
+                : AttemptOutcome.success(result, lastFuzzSeed, lastInvokeResult);
+    }
+
+    /**
+     * 惰性构造：k=0 时一次都不调用，于是 ExperienceStore 与 FeedbackTriggerLog
+     * 都不会被创建，k=0 臂的 output/ 目录里不会多出任何文件。
+     * 这也是验收第 5 条"与 f18be25f 逐字节等价"在产物层面的那一半。
+     */
+    private synchronized FeedbackRetryLoop feedbackLoop() {
+        if (feedbackLoop == null) {
+            feedbackLoop = new FeedbackRetryLoop(
+                    feedbackMaxRetries,
+                    CONFIG_PROPERTY.getFeedbackExperienceK(),
+                    new FailureDiagnoser(),
+                    new ConstraintRefiner(CONFIG_PROPERTY.getFeedbackConstraintsMax()),
+                    new ExperienceStore(ExperienceStore.defaultFile(GlobalConfiguration.OUTPUT_DIR,
+                            CONFIG_PROPERTY.getFeedbackStorePath())),
+                    new FeedbackTriggerLog(GlobalConfiguration.OUTPUT_DIR, true));
+        }
+        return feedbackLoop;
     }
 
     @Override
@@ -194,6 +248,13 @@ public class StepFuzzRunner extends FuzzRunner {
                         }
                     }
 
+                    // 断点判定只算**一次**，准入门与埋点共用同一个表达式。
+                    // 两处各写一遍的话，一旦分叉就会出现"埋点说是断点、闭环说不是"的静默不一致，
+                    // 而这种不一致在数据上表现为触发数与断点数对不上，极难归因。
+                    boolean breakpointStep = projection != null
+                            && (projection.isBreakpoint() || promotedSteps.contains(i));
+                    FeedbackState feedbackState = null;
+
                     if (stepFuzzResult == null) {
                         // 用 Context 里的真实值渲染约束；静态阶段那份只是占位符，注入它等于没注入
                         List<String> constraints = null;
@@ -213,6 +274,32 @@ public class StepFuzzRunner extends FuzzRunner {
                             tryCount++;
                             log.info("[ context propagation fuzzing end, result: {}]", (stepFuzzResult != null ? "success... " : "fail... "));
                         }
+
+                        // ---- B4 定长反馈重试（SPEC2 §3.3）----
+                        // maxRetries=0 时 FeedbackGate 直接判否，下面整段不执行：不诊断、不精炼、
+                        // 不检索、不生成新 prompt、不建任何文件，路径与 f18be25f 一致。
+                        if (stepFuzzResult == null
+                                && FeedbackGate.isEligible(feedbackActive, projectionActive, breakpointStep)) {
+                            feedbackState = new FeedbackState();
+                            // lambda 只能捕获事实 final 的局部量，而 constraints 上面被赋过两次
+                            final List<String> baseConstraints = constraints;
+                            // 重试期间的每个真实请求都算**反馈成本**，包括这次"带着精炼约束重新问
+                            // 一遍种子"的请求。它不是 Diagnoser/Refiner 发出的，但它是闭环引起的；
+                            // 若归到基线口径，k=3 臂的 llm-calls.txt 就会大于 k=0 臂，
+                            // 两臂成本比较重新变得无意义（阶段 A bug #7）。
+                            solver.setFeedbackScope(true);
+                            try {
+                                stepFuzzResult = feedbackLoop().retry(baseConstraints, vulName, i,
+                                        AttemptOutcome.failure(lastFuzzSeed, lastInvokeResult), feedbackState,
+                                        refined -> captureOutcome(this.fuzzing(fuzzAnalysis, solver,
+                                                fuzzContext, targetMethodCall, triggeredMethodCall,
+                                                abstractMethodPrompt, refined, budget)));
+                            } finally {
+                                // 必须复位：同一个 solver 还要服务后续所有步骤，
+                                // 漏掉这一句会把它们全部误记成反馈请求。
+                                solver.setFeedbackScope(false);
+                            }
+                        }
                     }
 
                     if (projectionActive) {
@@ -221,15 +308,21 @@ public class StepFuzzRunner extends FuzzRunner {
                         record.setVulName(vulName);
                         record.setStep(i);
                         record.setKind(projection == null ? null : projection.getKind());
-                        record.setBreakpoint(projection != null
-                                && (projection.isBreakpoint() || promotedSteps.contains(i)));
+                        record.setBreakpoint(breakpointStep);
                         record.setFuzzSkipped(fuzzSkipped);
                         record.setTrialResult(trialResult);
                         record.setUpgraded(upgraded);
                         record.setStepTimeMs(System.currentTimeMillis() - stepStartTime);
+                        // ⚠️ 这是**步骤活动量**，不是成本口径：k>0 时它含反馈重试的请求，
+                        // 所以 k=3 臂会大于 k=0 臂——那是应该的，一步里确实多问了几次。
+                        // 要比成本请读 output/llm-calls.txt 与 output/feedback-llm-calls.txt，
+                        // 那两个文件由 LlmCallLedger 保证互斥、之和等于真实请求总数。
                         record.setLlmCalls(solver.getAskCount() - llmCallsBefore);
                         record.setComplexity(projection == null ? null : projection.getComplexityScore());
                         record.setBranch(projection == null ? null : projection.getBranchScore());
+                        // SPEC2 §3.5 的三个新字段。未进闭环时 feedbackState 为 null，
+                        // applyFeedback 把它当作全初值处理（triggered=false / retries=0 / category=null）。
+                        record.applyFeedback(feedbackState);
                         stepLog.append(record);
                         log.info("[projection-step] {}", record.toJsonLine());
 
@@ -397,6 +490,13 @@ public class StepFuzzRunner extends FuzzRunner {
         // if the class of target method call is abstract or interface, it will return nullable seed
         Seed initSeed = fuzzParser.parseSeed(value, latestContext, targetMethodCall);
 
+        // B4：种子构造不出来时留下的信号组合 (null, null) 就是 COMPILE_ERROR 的判据。
+        // 用 feedbackActive 门控，使 k=0 时这两行完全不执行。
+        if (feedbackActive) {
+            lastFuzzSeed = initSeed;
+            lastInvokeResult = null;
+        }
+
         if (initSeed != null) {
             // fix seed and inject the context into seed
             fixAndConnectContext(initSeed, latestContext, fuzzAnalysis, fuzzObjectMapper, targetMethodCall, triggeredMethodCall);
@@ -435,6 +535,15 @@ public class StepFuzzRunner extends FuzzRunner {
                         continue;
                     }
 
+                    // B4：每轮覆盖，循环结束后留下的就是**末次**信号，正是 SPEC2 §3.3 里
+                    // diagnose(seed, lastResult, constraints) 要的那两个参数。
+                    if (feedbackActive) {
+                        lastFuzzSeed = subSeed;
+                        lastInvokeResult = invokeMethodResult;
+                    }
+
+                    // 唯一的成功判据。B4 的重试路径不另立标准：FeedbackRetryLoop 只判
+                    // fuzzing() 返回的是不是 null，而 null 与否完全由这一行决定。
                     ValidateResult validateResult = validateInvokeResult(fuzzContext, invokeMethodResult);
 
                     if (validateResult.isSuccess()) {
