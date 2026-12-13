@@ -2,6 +2,7 @@ package com.magneto.staticanalysis.projection;
 
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.magneto.feedback.FailureCategory;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -9,6 +10,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -40,9 +42,12 @@ public class StepRecordTest {
 
         Set<String> expected = new HashSet<>(Arrays.asList(
                 "chain_id", "vul_name", "step", "kind", "breakpoint", "fuzz_skipped",
-                "trial_result", "upgraded", "step_time_ms", "llm_calls", "complexity", "branch"));
+                "trial_result", "upgraded", "step_time_ms", "llm_calls", "complexity", "branch",
+                // SPEC2 §3.5：阶段 A 的 12 个字段之上**恰好**新增 3 个，不多不少。
+                // 多一个字段就会让 steps.csv 的列集漂移，而聚合器与 cmh_analysis.py 按名取列。
+                "feedback_triggered", "feedback_retries", "feedback_category"));
 
-        assertEquals("埋点字段集必须与 SPEC 3.3 完全一致", expected, json.keySet());
+        assertEquals("埋点字段集必须与 SPEC2 §3.5 完全一致（12 + 3）", expected, json.keySet());
     }
 
     @Test
@@ -111,6 +116,76 @@ public class StepRecordTest {
 
         assertTrue(json.containsKey("complexity"));
         assertTrue(json.containsKey("branch"));
+    }
+
+    /**
+     * k=0 臂的每一步都是这个形态：三个键都必须在，且 feedback_category 是 JSON null
+     * 而不是缺失的键。缺键会让 CSV 汇总静默少一列，而 JSON_CONFIG 关掉 ignoreNullValue
+     * 正是为了保证这一点。
+     */
+    @Test
+    public void anUntouchedStepReportsFeedbackAsZeroAndNull() {
+        JSONObject json = JSONUtil.parseObj(record().toJsonLine());
+
+        assertEquals(Boolean.FALSE, json.getBool("feedback_triggered"));
+        assertEquals(0, json.getInt("feedback_retries").intValue());
+        assertTrue("feedback_category 这个键必须存在（值为 null）",
+                json.containsKey("feedback_category"));
+        // hutool 把 JSON null 读成 JSONNull 实例而非 Java null，故用 getStr 取值判空，
+        // 并直接断言序列化文本里键确实以 null 出现——缺键与 null 值是两件事。
+        assertNull("未触发时类别必须是 null", json.getStr("feedback_category"));
+        assertTrue("序列化文本里 feedback_category 必须以 null 出现，而不是被省略",
+                record().toJsonLine().contains("\"feedback_category\":null"));
+    }
+
+    @Test
+    public void aTriggeredStepCarriesItsRetriesAndLastCategory() {
+        StepRecord r = record();
+        r.setFeedbackTriggered(true);
+        r.setFeedbackRetries(3);
+        r.setFeedbackCategory(FailureCategory.REACHED_NOT_TRIGGERED);
+
+        JSONObject json = JSONUtil.parseObj(r.toJsonLine());
+
+        assertEquals(Boolean.TRUE, json.getBool("feedback_triggered"));
+        assertEquals(3, json.getInt("feedback_retries").intValue());
+        assertEquals("类别序列化成枚举名，与 kind 字段同一口径",
+                "REACHED_NOT_TRIGGERED", json.getStr("feedback_category"));
+    }
+
+    /** 防的是"加字段时手滑改错既有 key 名"这类静默破坏。 */
+    @Test
+    public void feedbackFieldsDoNotDisturbTheStageAFields() {
+        StepRecord r = record();
+        r.setFeedbackTriggered(true);
+        r.setFeedbackRetries(2);
+        r.setFeedbackCategory(FailureCategory.TIMEOUT);
+
+        JSONObject json = JSONUtil.parseObj(r.toJsonLine());
+
+        assertEquals("chain-3", json.getStr("chain_id"));
+        assertEquals("CVE-2019-10086", json.getStr("vul_name"));
+        assertEquals(4, json.getInt("step").intValue());
+        assertEquals("CONDITIONAL_SELECT", json.getStr("kind"));
+        assertEquals(Boolean.TRUE, json.getBool("breakpoint"));
+        assertEquals(1234L, json.getLong("step_time_ms").longValue());
+        assertEquals(2, json.getInt("llm_calls").intValue());
+        assertEquals(37, json.getInt("complexity").intValue());
+        assertEquals(1, json.getInt("branch").intValue());
+    }
+
+    /** 类别名或错误信息若混进换行，按行汇总就废了。 */
+    @Test
+    public void aFeedbackRecordIsStillASingleLine() {
+        StepRecord r = record();
+        r.setFeedbackTriggered(true);
+        r.setFeedbackRetries(1);
+        r.setFeedbackCategory(FailureCategory.RUNTIME_EXCEPTION);
+
+        String line = r.toJsonLine();
+
+        assertFalseMsg(line.contains("\n"), "带 feedback 字段的埋点仍必须是单行 JSON");
+        assertTrue(line.startsWith("{") && line.endsWith("}"));
     }
 
     private static void assertFalseMsg(boolean condition, String message) {

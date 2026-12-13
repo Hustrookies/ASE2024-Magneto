@@ -254,6 +254,48 @@ check "  across_reps.total_time_ms.n = 0" "$(jv "$W2/summary.json" across_reps.t
 check "  across_reps.total_time_ms.mean = None" "$(jv "$W2/summary.json" across_reps.total_time_ms.mean)" "None"
 if grep -q 'Traceback' "$WORK/t4b.log"; then bad "  无 Python traceback"; else ok "  无 Python traceback"; fi
 
+echo "== T5: B4 的三个 feedback_* 埋点字段必须真的出现在 steps.csv 里 =="
+# 为什么值得单独测：write_csv 用 DictWriter(fieldnames=JSONL_COLUMNS, extrasaction="ignore")，
+# 没列进 JSONL_COLUMNS 的键会被**静默丢掉**。StepRecord 里有字段、CSV 里没有列，
+# 这种缺失在数据上完全看不出来——只有把列名写进断言才能钉住。
+W5="$WORK/t5"; mkdir -p "$W5/rep1/output"
+echo 0 > "$W5/rep1/exit-status"
+cat > "$W5/rep1/run.log" <<'LOG'
+2026-12-17 10:00:00.000  INFO 1 --- [main] StepFuzzRunner : [projection-step] {"chain_id":"chain-0","vul_name":"CVE-X","step":2,"kind":"UNKNOWN","breakpoint":true,"fuzz_skipped":false,"trial_result":false,"upgraded":false,"step_time_ms":900,"llm_calls":4,"complexity":36,"branch":1,"feedback_triggered":true,"feedback_retries":3,"feedback_category":"REACHED_NOT_TRIGGERED"}
+2026-12-17 10:00:01.000  INFO 1 --- [main] GPTSolver : the gpt answer: {}
+LOG
+echo 4 > "$W5/rep1/output/llm-calls.txt"
+cat > "$W5/rep1/output/report.json" <<'JSON'
+{"analysisTime":100,"fuzzTime":900,"totalTime":1000,"totalSuccessStep":1,
+ "fuzzChainList":[{"methodCallList":[{},{},{}],"fuzzResultMap":{"CVE-X":{"successStep":1,"fuzzChainTime":900,"fuzzStepList":[{"consumeTime":10}]}}}]}
+JSON
+python3 "$AGG" --mode-dir "$W5" --mode full --reps 1 >"$WORK/t5.log" 2>&1
+check "带 feedback 字段的 rep 聚合退出码 0" "$?" "0"
+for col in feedback_triggered feedback_retries feedback_category; do
+  if head -1 "$W5/steps.csv" | tr ',' '\n' | grep -qx "$col"; then
+    ok "  steps.csv 表头含 $col"
+  else
+    bad "  steps.csv 表头含 $col"
+  fi
+done
+check "  feedback_triggered 的值落到了行里" \
+  "$(python3 -c "import csv;print(list(csv.DictReader(open('$W5/steps.csv')))[0]['feedback_triggered'])")" "True"
+check "  feedback_retries 的值落到了行里" \
+  "$(python3 -c "import csv;print(list(csv.DictReader(open('$W5/steps.csv')))[0]['feedback_retries'])")" "3"
+check "  feedback_category 的值落到了行里" \
+  "$(python3 -c "import csv;print(list(csv.DictReader(open('$W5/steps.csv')))[0]['feedback_category'])")" "REACHED_NOT_TRIGGERED"
+
+# 旧产物（B2 的 36 个 + D3 的 15 个 mode-dir）的埋点行里没有这三个键。
+# 重聚合时必须留空而不是崩，否则已入库的证据就变成不可再生成的。
+W6="$WORK/t6"; mkdir -p "$W6"; make_rep "$W6/rep1"
+python3 "$AGG" --mode-dir "$W6" --mode full --reps 1 >"$WORK/t6.log" 2>&1
+check "旧产物重聚合退出码仍为 0" "$?" "0"
+if grep -q 'Traceback' "$WORK/t6.log"; then bad "  旧产物重聚合无 traceback"; else ok "  旧产物重聚合无 traceback"; fi
+check "  旧产物的 feedback_triggered 留空而非伪造 False" \
+  "$(python3 -c "import csv;r=list(csv.DictReader(open('$W6/steps.csv')))[0]['feedback_triggered'];print(repr(r))")" "''"
+check "  既有列 llm_calls 未受影响" \
+  "$(python3 -c "import csv;print(list(csv.DictReader(open('$W6/steps.csv')))[0]['llm_calls'])")" "0"
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]

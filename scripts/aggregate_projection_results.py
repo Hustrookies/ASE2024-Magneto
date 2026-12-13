@@ -126,9 +126,14 @@ def check_jar_consistency(per_rep):
         print(f"  WARNING: 以下 rep 缺少 {JAR_SHA_FILE}，无法确认 jar 一致性: "
               f"{', '.join(missing)}", file=sys.stderr)
 
+# 最后三列是 B4（SPEC2 §3.5）新增的反馈埋点。加在这里而不是让 DictWriter 自动发现，
+# 是因为 fieldnames 一旦固定，extrasaction="ignore" 会把没列出的键**静默丢掉**——
+# StepRecord 里有字段、steps.csv 里没有列，这种缺失在数据上完全看不出来。
+# 旧产物（B2/B3 的 36 + 15 个 mode-dir）重聚合时这三列为空，不影响任何按名取列的脚本。
 JSONL_COLUMNS = ["mode", "rep", "source", "chain_id", "vul_name", "step", "kind", "breakpoint",
                  "fuzz_skipped", "trial_result", "upgraded", "step_time_ms", "llm_calls",
-                 "complexity", "branch"]
+                 "complexity", "branch",
+                 "feedback_triggered", "feedback_retries", "feedback_category"]
 
 REPORT_COLUMNS = ["mode", "rep", "source", "chain_index", "vul_name", "success_step_index",
                   "consume_time_ms", "projection_kind", "projection_fuzz_skipped",

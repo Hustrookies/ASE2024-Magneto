@@ -2,6 +2,7 @@ package com.magneto.staticanalysis.projection;
 
 import cn.hutool.json.JSONConfig;
 import cn.hutool.json.JSONObject;
+import com.magneto.feedback.FailureCategory;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -47,6 +48,15 @@ public class StepRecord {
 
     private Integer branch;
 
+    /** SPEC2 §3.5：该步骤是否进入过反馈重试分支。k=0 臂恒为 false。 */
+    private boolean feedbackTriggered;
+
+    /** SPEC2 §3.5：实际重试次数。未触发时为 0。 */
+    private int feedbackRetries;
+
+    /** SPEC2 §3.5：末次诊断的失败类别。未触发时为 null，序列化成 JSON null（不省略键）。 */
+    private FailureCategory feedbackCategory;
+
     public String toJsonLine() {
         JSONObject json = new JSONObject(JSON_CONFIG);
         json.set("chain_id", chainId);
@@ -61,6 +71,11 @@ public class StepRecord {
         json.set("llm_calls", llmCalls);
         json.set("complexity", complexity);
         json.set("branch", branch);
+        // SPEC2 §3.5 的三个新字段。JSON_CONFIG 关掉了 ignoreNullValue，
+        // 故 feedback_category 为 null 时键仍然存在——缺键会让 CSV 汇总静默少一列。
+        json.set("feedback_triggered", feedbackTriggered);
+        json.set("feedback_retries", feedbackRetries);
+        json.set("feedback_category", feedbackCategory == null ? null : feedbackCategory.name());
         return json.toString();
     }
 }
