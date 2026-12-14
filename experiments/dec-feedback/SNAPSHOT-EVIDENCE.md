@@ -1,7 +1,14 @@
 # experiments/dec-feedback —— B4 反馈闭环最小版（SPEC2 §4 B4）
 #
-# 本文件是证据索引。Task 11 的端到端验证记录在下面；Task 12 消融批跑的条目在批次启动时追加。
-# 格式沿用 experiments/dec-budget/MANIFEST，并按 B4 的需要扩展为「两个 jar + 四次运行」。
+# 本文件是 **Task 11 端到端验证**的证据索引（四次快照运行 + 第 5/7/8 条判定）。
+#
+# ⚠️ 本文件原名 MANIFEST，已改名让位：`<workdir>/MANIFEST` 是 batch_runner.sh 的**状态文件**
+# （见其 L122、L149-185），它靠里面的 source_jar_sha256 / source_jar_path / jar_sha256 三个键
+# 做续跑校验。Task 11 先占了这个名字、且用的是另一套键名，会让 batch_runner 走进续跑分支后
+# 三个键全部取空——后果是「源 jar 被 mvn package 重建就 abort」这道守卫整批静默失效、
+# 每个 rep 的 jar-sha256.txt 变成空文件、批次自己的 MANIFEST 永远不被写出。
+# 既有惯例也站在 batch_runner 那边：experiments/dec-budget/MANIFEST 的内容正是它那六个键。
+# 故本文件改名为 SNAPSHOT-EVIDENCE.md，MANIFEST 留给 Task 12 的批次。
 
 ## jar 冻结（SPEC2 §3.6：Maven **原地覆盖** target/magneto-engine-1.0.jar，故一律以 --jar 指向副本）
 

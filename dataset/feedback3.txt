@@ -1,0 +1,3 @@
+OmegaTester__CVE-2020-13973
+RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408
+elasticsearch-maven-plugin__CVE-2018-1002201

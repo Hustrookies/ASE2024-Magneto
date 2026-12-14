@@ -1,11 +1,24 @@
 #!/usr/bin/env python3
-"""生成 B2 广度筛（B3 复用）的参数矩阵与 batch_runner 队列（SPEC2 §4 B2 任务 2）。
+"""生成 B2 广度筛（B3、B4 复用）的参数矩阵与 batch_runner 队列（SPEC2 §4 B2 任务 2）。
 
 用法：
   make_screen_queue.py --queue <tsv> --matrix <json>
                        [--dataset dataset/dataset_v1.csv] [--screen dataset/screen18.txt]
                        [--arms off,full] [--reps 3] [--first-rep 1]
                        [--fuzz-time 60000] [--chains 2] [--retry 1] [--timeout 2700]
+                       [--feedback-k N] [--feedback-constraints-max N]
+
+**B4 为什么复用这个生成器而不是另写一个**：消融的可比性取决于「除了被测开关之外，
+两臂的每一个参数都逐字相同」。另写一个生成器就会有两份 `--fuzz-time` 守卫、两份
+pair_id 安全校验、两份目录布局约定，而它们迟早会分叉——分叉的表现是两臂参数悄悄不同，
+批跑照样 30/30 ok，只有事后逐 rep 比对 properties 才发现，那时机时和余额已经花掉了。
+所以 B4 的两个臂（`fb-k0` / `fb-k3`）作为 ARM_SPECS 的两条新记录接进来，
+`MIN_FUZZ_TIME`、路径校验、`tree/<pair_id>/<arm>/rep<k>` 布局全部原样继承。
+
+**两个新臂的 mode 都是 `full`**：反馈闭环只挂在「投影激活 + 断点步骤」上（`FeedbackGate`），
+`off` / `classify` 根本不进该路径——`off` 模式下 `projection == null`，连断点步骤都不存在。
+拿 `off` 臂做 k=0/k=3 对照是恒真的，SPEC2 §4 B4 验收第 5 条的 ⚠️ 讲的就是这件事，
+而且那还会污染 B2/B3 已经产出的 off 臂基线。
 
 产物两份，职责不同：
 
@@ -47,13 +60,23 @@ from make_skipfuzz_queue import (  # noqa: E402
 
 # 臂名 -> 传给 run_projection_experiment.sh 的开关组合。
 # mode_dir 的名字在四种情况下都等于臂名（tag 缺省取 mode），故 tree/<pair>/<arm> 成立。
+#
+# feedback_retries 的 None 与 0 **不等价**：None = 队列里不出现 --feedback-retries，
+# properties 与本脚本改动前字节一致（既有四臂必须如此，否则 B2/B3 产物的可复现性被破坏）；
+# 0 = 显式写出 --feedback-retries 0，让"这个臂跑的确实是 k=0"留在 rep 的 properties 里。
 ARM_SPECS = {
-    "off":           {"mode": "off",      "tag": None,            "no_inject": False},
-    "classify":      {"mode": "classify", "tag": None,            "no_inject": False},
-    "full":          {"mode": "full",     "tag": None,            "no_inject": False},
+    "off":           {"mode": "off",      "tag": None,            "no_inject": False, "feedback_retries": None},
+    "classify":      {"mode": "classify", "tag": None,            "no_inject": False, "feedback_retries": None},
+    "full":          {"mode": "full",     "tag": None,            "no_inject": False, "feedback_retries": None},
     # B3 的第三臂：仍跳过非断点步骤，但不注入约束文本——用来把「跳过带来的收益」
     # 与「注入对断点步骤的影响」分开测量。
-    "full-noinject": {"mode": "full",     "tag": "full-noinject", "no_inject": True},
+    "full-noinject": {"mode": "full",     "tag": "full-noinject", "no_inject": True,  "feedback_retries": None},
+    # B4 的消融两臂。mode 都是 full：闭环只挂在「投影激活 + 断点步骤」上（FeedbackGate），
+    # off/classify 根本不进该路径，拿它们做 k=0/k=3 对照恒真、毫无意义（SPEC2 §4 B4 验收第 5 条
+    # 的 ⚠️ 说的就是这件事）。tag 必须等于臂名，否则两臂都落进 tree/<pair>/full/ 互相覆盖，
+    # 30 rep 只剩 15 rep 的数据，而批次照样报 30/30 ok。
+    "fb-k0":         {"mode": "full",     "tag": "fb-k0",         "no_inject": False, "feedback_retries": 0},
+    "fb-k3":         {"mode": "full",     "tag": "fb-k3",         "no_inject": False, "feedback_retries": 3},
 }
 
 MIN_FUZZ_TIME = 60000
@@ -117,7 +140,8 @@ def load_rows(dataset, wanted):
     return [rows[p] for p in wanted]
 
 
-def build(rows, arms, repo_root, fuzz_time, chains, retry, timeout, reps, first_rep):
+def build(rows, arms, repo_root, fuzz_time, chains, retry, timeout, reps, first_rep,
+          feedback_k=None, feedback_constraints_max=None):
     exp = f"'{(repo_root / 'scripts' / 'run_projection_experiment.sh').as_posix()}'"
     clean = f"'{(repo_root / 'scripts' / 'clean_run_dir.sh').as_posix()}'"
 
@@ -169,6 +193,15 @@ def build(rows, arms, repo_root, fuzz_time, chains, retry, timeout, reps, first_
                 switch.append(f"--tag {spec['tag']}")
             if spec["no_inject"]:
                 switch.append("--no-inject-constraints")
+            # 必须用 `is not None` 而不是真值判断：fb-k0 的值是 **0**，`if spec[...]`
+            # 会把它当假而漏掉开关。行为上没差别（runner 默认就是 0），但 rep 的
+            # application.properties 里就不再显式记录 k=0，「这个臂跑的什么配置」的溯源链断一环。
+            if spec.get("feedback_retries") is not None:
+                switch.append(f"--feedback-retries {spec['feedback_retries']}")
+            if feedback_k is not None:
+                switch.append(f"--feedback-k {feedback_k}")
+            if feedback_constraints_max is not None:
+                switch.append(f"--feedback-constraints-max {feedback_constraints_max}")
             for k in range(first_rep, first_rep + reps):
                 rep_id = f"{pair_id}--{arm}--r{k}"
                 rep_dir = f"{mode_dir}/rep{k}"
@@ -193,6 +226,9 @@ def build(rows, arms, repo_root, fuzz_time, chains, retry, timeout, reps, first_
                     "mode": spec["mode"],
                     "tag": spec["tag"],
                     "no_inject_constraints": spec["no_inject"],
+                    "feedback_retries": spec.get("feedback_retries"),
+                    "feedback_k": feedback_k,
+                    "feedback_constraints_max": feedback_constraints_max,
                     "rep": k,
                     "fuzz_time": fuzz_time,
                     "chains": chains,
@@ -225,6 +261,14 @@ def main():
     ap.add_argument("--retry", default="1")
     ap.add_argument("--timeout", default="2700", help="记进矩阵；batch_runner 的 --timeout 须另行传同值")
     ap.add_argument("--repo-root", dest="repo_root", default=str(root))
+    # 这两个默认 **不传**：队列里不出现该开关，rep 的 properties 与今天字节一致，
+    # 由 run_projection_experiment.sh 的默认值（k=3 / max=5）兜底。
+    # 存在的意义是让消融能改 Top-k 而不必改代码——1 月若要跑 k=1/k=5 的敏感性分析，
+    # 只改命令行即可，不必再动生成器（改生成器就等于改了矩阵的语义，历史矩阵不再可复现）。
+    ap.add_argument("--feedback-k", dest="feedback_k", default=None,
+                    help="Experience Store 的 Top-k 检索条数（须 ≥1）；不传则队列里不出现该开关")
+    ap.add_argument("--feedback-constraints-max", dest="feedback_constraints_max", default=None,
+                    help="Constraint Refiner 单次输出上限（须 ≥1）；不传则队列里不出现该开关")
     # 矩阵是**设计**、要入库，读证据的人靠 experiment/spec_ref 判断它属于哪个阶段。
     # 硬编码成 dec-screen 会让 B3 的 experiments/dec-deep.json 自我否认。
     ap.add_argument("--experiment", default="dec-screen",
@@ -252,6 +296,11 @@ def main():
         chains = positive_int(args.chains, "--chains")
         retry = positive_int(args.retry, "--retry")
         timeout = positive_int(args.timeout, "--timeout")
+        feedback_k = (positive_int(args.feedback_k, "--feedback-k")
+                      if args.feedback_k is not None else None)
+        feedback_constraints_max = (positive_int(args.feedback_constraints_max,
+                                                "--feedback-constraints-max")
+                                    if args.feedback_constraints_max is not None else None)
 
         # 60 s 是脚本自带告警的阈值，也是本月机时能负担的上限（§5.4）。
         if fuzz_time < MIN_FUZZ_TIME:
@@ -264,7 +313,8 @@ def main():
         screen = read_screen(Path(args.screen))
         rows = load_rows(Path(args.dataset), screen)
         lines, matrix_reps = build(rows, arms, Path(args.repo_root), fuzz_time, chains,
-                                   retry, timeout, reps, first_rep)
+                                   retry, timeout, reps, first_rep,
+                                   feedback_k, feedback_constraints_max)
     except QueueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
