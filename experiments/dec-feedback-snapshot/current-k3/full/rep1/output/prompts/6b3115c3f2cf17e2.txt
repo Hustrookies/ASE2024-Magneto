@@ -1,0 +1,60 @@
+```java
+package com.github.alexcojocaru.mojo.elasticsearch.v2.util;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.Locale;
+import org.codehaus.plexus.archiver.tar.TarGZipUnArchiver;
+import org.codehaus.plexus.logging.console.ConsoleLogger;
+import org.zeroturnaround.zip.ZipUtil;
+
+public class ArchiveUtil {
+
+    public static void autodetectAndExtract(File archiveFile, File targetDir) throws IOException {
+        String filename = archiveFile.toString().toLowerCase(Locale.ROOT);
+        if (filename.endsWith(".zip")) {
+            extractZip(archiveFile, targetDir);
+        } else if (filename.endsWith(".tar.gz")) {
+            extractTarGz(archiveFile, targetDir);
+        } else {
+            throw new IOException("Unsupported archive format for " + archiveFile);
+        }
+    }
+}
+```
+In the provided code snippet, <autodetectAndExtract> function takes inputs of [java.io.File, java.io.File], and it calls <extractZip> function.
+The objective is to set the fields of the receiver object and the arguments for <autodetectAndExtract> to ensure that
+<extractZip> function is invoked with
+{"0":{"type":"java.io.File","value":"<0>"},"1":{"type":"java.io.File","value":"<1>"}} by <RO>
+Note that [<0>, <1>] and <RO> is just a list of symbol representing the arguments and receiver object of <extractZip>. You should use these symbols for code analysis.
+Only need to return a JSON body, which is a key-value mapping, representing the values corresponding to the fields or input parameters. the JSON body schema describe below:
+{
+  "FieldProperties": {
+    "${filed name}": ${state}
+    // Additional field properties as needed
+  },
+  "Arguments": {
+    "0": ${state},
+    // Additional argument as needed
+  }
+}.
+<FieldProperties> describe the conditions must be met by the fields of <com.github.alexcojocaru.mojo.elasticsearch.v2.util.ArchiveUtil>, and <Arguments> describe the conditions must be met by the inputs of the <autodetectAndExtract> function.
+<FieldProperties> correspond to a JSON structure, ${field name} represents the name of a class field. "0" represents the zeroth argument of the function.
+ ${state} represents the value or a symbol of the corresponding field and function input, is in JSON format:
+ {
+     type: "${type}",
+     value: "${value}"
+ }.
+${type} would be primitive data type name or the fully qualified class name of a class.
+if the type is a primitive data type, such as int, char, ..., ${value} directly holds its value or symbol.
+If the type is a Map type, ${value} is in a JSON-formatted map, recording the key-value pair in map.
+If the type is a Reference type, ${value} is in JSON-formatted map format, the key of map recording field name, and the value of map recording the value of each field in the referenced object.
+If the type is an Array, Set or List type, ${value} corresponds to a JSON array.
+In <Arguments>, the keys are numbered starting from 0,1,...., representing the first parameter, second parameter, and so on.
+Their corresponding values in ${value} follow the defined type specifications from the <FieldProperties>.
+Ensure that the number and type of objects in "Arguments" match the parameters required by <autodetectAndExtract> function. Especially notice to give me the correct type and don't forget any function parameters.
+
+The following constraints were derived by static projection analysis of this call step. Treat them as hard requirements when choosing the field values and the arguments:
+- callee arg 0 comes from caller param 0, but this step is a projection breakpoint (CONDITIONAL_SELECT). CONSTRUCTION TARGET: make callee arg 0 satisfy: /root/workspace/bishe/ASE2024-Magneto/Magneto/groundtruth/CVE-2018-1002201/src/main/resources/zip-malicious-traversal.zip (java.io.File)
+- callee arg 1 comes from caller param 1, but this step is a projection breakpoint (CONDITIONAL_SELECT). CONSTRUCTION TARGET: make callee arg 1 satisfy: /tmp (java.io.File)
+- REACHABILITY OBLIGATION: this call site is reached only under a condition (a guarding branch, or the argument has several definitions across branches). The seed must drive the caller into this call site, not merely supply the argument value.

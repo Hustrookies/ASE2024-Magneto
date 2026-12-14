@@ -22,6 +22,17 @@
 #   <workdir>/<rep_id>/         每 rep 的工作目录，含 run.log / jar-sha256.txt / git-head.txt
 #   <workdir>/cost-ledger.csv   烧钱闸门每次检查一行（仅 --cost-gate 给定时）
 #
+# ⚠️ **一个 workdir 只放一个批次的产物。** 收尾的批级 jar 一致性校验（verify_batch_jar）
+#   会 `find "$WORKDIR" -name jar-sha256.txt` 扫遍整个目录，因为它必须覆盖
+#   tree/<pair>/<arm>/rep<k>/ 的所有嵌套层级与所有臂——聚合脚本只吃一个 --mode-dir，
+#   而两臂分属不同 mode_dir，跨臂永远比不到，11 月的事故正是跨臂的。
+#   代价是：把别的运行（参考快照、上一阶段的证据、手工复现）放进同一个 workdir，
+#   它们的 jar-sha256.txt 也会被扫进来；只要有一份用的是别的 jar，整批就会被判
+#   "不可用于跨臂比较"。B4 的 Task 11 快照起初就放在 dec-feedback/ 里，触发过这个假警报。
+#   注意 <workdir>/<rep_id>/jar-sha256.txt 是本脚本按 $JAR_SHA 自己写的（L302），
+#   拿它自校验是循环论证；真正非循环的证据是 run_projection_experiment.sh 从
+#   **它实际用的那个 jar** 算出并写进 tree/ 里的那一份（该脚本 L224）。
+#
 # status 取值：ok / failed / timeout / oom
 #   —— timeout 与 oom 单独标记，因为它们不是"代码有问题"而是"资源不够"，
 #      混进 failed 会让 §6 的 R2/R3 风险判据失去触发信号。

@@ -1,0 +1,6 @@
+jar_sha256 fd3dfa0f2076f5ecf9aae372d8c81d4f83984794e2ee47c23f5bd666d5e9de99
+source_jar_sha256 fd3dfa0f2076f5ecf9aae372d8c81d4f83984794e2ee47c23f5bd666d5e9de99
+source_jar_path Magneto/magneto-engine/target/magneto-engine-1.0.jar
+frozen_jar /root/workspace/bishe/ASE2024-Magneto/experiments/dec-feedback/frozen.jar
+git_head f25ed96e6328cc2642653f7da58f740381c3d027
+frozen_at 2026-12-14T23:34:51+08:00

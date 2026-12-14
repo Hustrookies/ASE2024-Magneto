@@ -123,3 +123,23 @@ node_modules/
 # experiments/dec-screen.json —— 矩阵是**设计**，队列是**执行指令**，两者职责不同。
 dataset/queue-*.tsv
 experiments/queue-*.tsv
+
+# batch_runner.sh 把冻结的 jar 副本写在 <workdir>/frozen.jar（约 64 MB）。
+# 它是构建产物，sha256 已记在同目录的 MANIFEST 里，入库只会让仓库膨胀；
+# 而 experiments/ 下其余文件都是 KB 级证据，一条 `git add experiments/` 就会把它带进去。
+experiments/*/frozen.jar
+
+# ⚠️ 上面第 49 行的全局 `output/` 规则会**静默**跳过 rep 级证据：git add 不报错、
+# 提交看起来成功、证据却不在库里。B4 的 Task 11 已经这样丢过一次——验收第 5/7/8 条的
+# 一手证据（prompt 快照、两个计数文件、触发日志、经验库）全在 output/ 下。
+# 故显式放开这两个实验目录的 output/，再把大体积的静态分析中间产物挡回去。
+!experiments/dec-feedback-snapshot/**/output/
+!experiments/dec-feedback/tree/**/output/
+experiments/dec-feedback*/**/output/projection.json
+experiments/dec-feedback*/**/output/puring-method-call-chain.json
+experiments/dec-feedback*/**/output/method-call-chain.json
+experiments/dec-feedback*/**/output/report.html
+experiments/dec-feedback*/**/output/gpt-cache.json
+experiments/dec-feedback*/**/output/dependency-chain.json
+# batch_runner 的批次日志（被 *.log 挡住），是 30 rep 的时间线与收尾校验记录
+!experiments/dec-feedback/batch.log
