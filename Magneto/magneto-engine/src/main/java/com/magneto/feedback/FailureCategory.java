@@ -23,7 +23,21 @@ public enum FailureCategory {
     /** 未到达漏洞方法 Fᵢ₋₁（{@code ResultStatus.NotReached}，afterInvokeMethod L960-964）。 */
     TARGET_UNREACHED(0.40),
 
-    /** 单次调用耗尽 {@code FuzzRunner.TIME_OUT}（{@code TestTimedOutException}）。 */
+    /**
+     * 末次执行的 {@code throwValue} 是 {@code TestTimedOutException}。
+     *
+     * <p><b>这个类别在实践中几乎不可达，原因有两条，都不是"预算够不够"</b>：
+     * <ol>
+     * <li>{@code StepFuzzRunner.validateInvokeResult}（L946-948）对 {@code TestTimedOutException}
+     *     返回 {@code new ValidateResult(true, …)}——即「已到达 + 输入合法 + 超时」被那个
+     *     **唯一的成功判据**判成成功，{@code fuzzing()} 返回非 null，闭环根本不启动；</li>
+     * <li>{@code FuzzRunner.TIME_OUT = 90000 ms} 大于 B4 用的 60 s **步**预算，
+     *     单次 invoke 在步预算内跑不到自己的超时。</li>
+     * </ol>
+     * 所以本类别只在「超时**且**同时 NotReached / 输入非法」时才可能被诊断出来，
+     * 那种情形下超时确实是未到达的近因，标 TIMEOUT 不算误归因。保留它是为了 5 类枚举
+     * 对 {@code throwValue} 的取值空间完备，而不是因为它会被观测到。
+     */
     TIMEOUT(0.60),
 
     /** 到达了漏洞方法但没触发条件（{@code Reached} 而 validateInvokeResult 判失败）。 */

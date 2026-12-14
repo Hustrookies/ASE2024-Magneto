@@ -44,15 +44,39 @@ public class ExperienceStore {
 
     private final File file;
 
+    /** 等价于 {@code new ExperienceStore(file, true)}：运行本地库，本次运行首次构造时清空。 */
     public ExperienceStore(File file) {
+        this(file, true);
+    }
+
+    /**
+     * @param truncateEachRun 本次 JVM 运行首次构造时是否清空该文件。
+     *   <b>只有运行本地库可以传 true。</b>用户用 {@code config.feedback-store-path} 指定的
+     *   跨运行语料库必须传 false：照删不误的话，每次运行都会在第一个断点失败时把整个语料库
+     *   清空，而且成功路径上一行日志都不打——而 SPEC2 §1 顺延到 1 月的「经验净化（支持度剪枝）」
+     *   与「历史脆弱分数」全都以这个语料库**存在**为前提。调用方用 {@link #isRunLocal} 判定。
+     */
+    public ExperienceStore(File file, boolean truncateEachRun) {
         this.file = file;
-        if (file != null && TRUNCATED_THIS_RUN.add(file.getAbsoluteFile())) {
+        if (truncateEachRun && file != null && TRUNCATED_THIS_RUN.add(file.getAbsoluteFile())) {
             try {
                 FileUtil.del(file);
             } catch (Throwable t) {
                 log.warn("ExperienceStoreTruncateError: {}", t.toString());
             }
+        } else if (!truncateEachRun && file != null) {
+            log.info("Reusing existing experience store (shared location, not truncated): {}",
+                    file.getAbsolutePath());
         }
+    }
+
+    /**
+     * 没配 {@code feedback-store-path} 时库落在 {@code OUTPUT_DIR} 下、只属于本次运行，
+     * 因此可以清空；配了路径就是用户自己的语料库，不属于本次运行，**不得删**。
+     * 这也是 {@link #defaultFile} 判断"有没有配路径"的唯一一处定义。
+     */
+    public static boolean isRunLocal(String configuredPath) {
+        return configuredPath == null || configuredPath.trim().isEmpty();
     }
 
     /**
@@ -64,7 +88,7 @@ public class ExperienceStore {
      * 任何早于该赋值的默认值都会指向错误的目录。
      */
     public static File defaultFile(File outputDir, String configuredPath) {
-        if (configuredPath != null && !configuredPath.trim().isEmpty()) {
+        if (!isRunLocal(configuredPath)) {
             return FileUtil.file(configuredPath.trim());
         }
         return FileUtil.file(outputDir, FILE_NAME);

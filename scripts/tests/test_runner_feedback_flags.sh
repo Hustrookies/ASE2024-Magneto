@@ -148,6 +148,27 @@ for opt in "--feedback-retries" "--feedback-k" "--feedback-store-path" \
   if printf '%s' "$HELP" | grep -q -e "$opt"; then ok "--help 提到 $opt"; else bad "--help 提到 $opt"; fi
 done
 
+echo "== T-RF-11: --retry 0 / 负数被拒绝（最终评审 Minor #4 升级处理）=="
+# StepFuzzRunner 的完整 fuzz 路径是 while (tryCount < maxRetryCount)。retry=0 时循环一次都不进：
+# 该步骤根本不发起合成，而 feedbackActive 下 lastFuzzSeed / lastInvokeResult 仍留着
+# **上一个步骤甚至上一条链**的信号，FailureDiagnoser 于是静默诊断出错误的类别，
+# 并被写进经验库污染后续检索。make_screen_queue.py 的 positive_int 挡得住生成器这条路，
+# 但手工调 runner 挡不住，故在 runner 自己的校验块里挡。
+run_case t11a --retry 0
+check "--retry 0 退出码 2" "$RC" "2"
+if printf '%s' "$ERR" | grep -qF -- "--retry"; then ok "错误信息点名 --retry"
+else bad "错误信息点名 --retry（实得: $ERR）"; fi
+# 锚点：unknown option 也返回 2，只断言退出码会空过为绿（阶段 B 第六次事故的形态）
+nohas_str(){ if printf '%s' "$1" | grep -qiF -e "$2"; then bad "$3"; else ok "$3"; fi; }
+nohas_str "$ERR" "unknown option" "错误信息不是 argparse 式的未知选项"
+run_case t11b --retry -1
+check "--retry -1 退出码 2" "$RC" "2"
+# 注意本 harness 的正常路径 RC 就是 1（--skip-fuzz 下仍会去跑假 jar 并失败），
+# 所以"被接受"的判据是**properties 被写出来了**，不是 RC=0。
+run_case t11c --retry 1
+if [ -f "$PROPS" ]; then ok "--retry 1 仍被接受（properties 已写出，未被误伤）"
+else bad "--retry 1 仍被接受（properties 未写出，RC=$RC，ERR=$ERR）"; fi
+
 echo
 echo "通过 $PASS / 失败 $FAIL"
 [ "$FAIL" -eq 0 ]

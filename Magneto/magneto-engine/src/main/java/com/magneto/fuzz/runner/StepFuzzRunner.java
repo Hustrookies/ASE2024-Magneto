@@ -123,7 +123,9 @@ public class StepFuzzRunner extends FuzzRunner {
                     new FailureDiagnoser(),
                     new ConstraintRefiner(CONFIG_PROPERTY.getFeedbackConstraintsMax()),
                     new ExperienceStore(ExperienceStore.defaultFile(GlobalConfiguration.OUTPUT_DIR,
-                            CONFIG_PROPERTY.getFeedbackStorePath())),
+                            CONFIG_PROPERTY.getFeedbackStorePath()),
+                            // 用户指定的共享语料库不得被清空（见 ExperienceStore 的构造器 javadoc）
+                            ExperienceStore.isRunLocal(CONFIG_PROPERTY.getFeedbackStorePath())),
                     new FeedbackTriggerLog(GlobalConfiguration.OUTPUT_DIR, true));
         }
         return feedbackLoop;

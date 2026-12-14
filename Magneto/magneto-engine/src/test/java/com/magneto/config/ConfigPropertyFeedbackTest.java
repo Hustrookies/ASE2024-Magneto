@@ -1,5 +1,6 @@
 package com.magneto.config;
 
+import com.magneto.feedback.ConstraintRefiner;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -93,5 +94,46 @@ public class ConfigPropertyFeedbackTest {
         assertEquals(Boolean.TRUE, config.getProjectionInjectConstraints());
         assertEquals(Long.valueOf(600000L), config.getMaxFuzzTime());
         assertEquals(Integer.valueOf(3), config.getMaxRetryCount());
+    }
+
+    // ---------- 最终评审 Minor #5（已升级为 Important 处理）：null 不得原样存下 ----------
+
+    /**
+     * {@code config.feedback-experience-k=}（给了键、值为空）经 Spring relaxed binding 会变成
+     * {@code null}。原样存下的话，{@code feedbackLoop()} 里拆箱即 NPE，而那个 NPE 会被
+     * StepFuzzRunner 的步骤级 {@code catch (Throwable)} 吃掉 → 链中断、exit 0、批次记 ok。
+     * 与 setFeedbackMaxRetries 保持一致：null 回落到默认值，越界 clamp。
+     */
+    @Test
+    public void aNullExperienceKFallsBackToTheDefault() {
+        ConfigProperty c = new ConfigProperty();
+        c.setFeedbackExperienceK(null);
+        assertEquals(Integer.valueOf(3), c.getFeedbackExperienceK());
+    }
+
+    @Test
+    public void aNullConstraintsMaxFallsBackToTheDefault() {
+        ConfigProperty c = new ConfigProperty();
+        c.setFeedbackConstraintsMax(null);
+        assertEquals(Integer.valueOf(ConstraintRefiner.DEFAULT_MAX), c.getFeedbackConstraintsMax());
+    }
+
+    @Test
+    public void anExperienceKBelowOneIsClampedToOne() {
+        ConfigProperty c = new ConfigProperty();
+        c.setFeedbackExperienceK(0);
+        assertEquals("k<1 会让 retrieveTopK 恒返回空，闭环退化成只诊断不检索",
+                Integer.valueOf(1), c.getFeedbackExperienceK());
+        c.setFeedbackExperienceK(-4);
+        assertEquals(Integer.valueOf(1), c.getFeedbackExperienceK());
+    }
+
+    @Test
+    public void aConstraintsMaxBelowOneIsClampedToOne() {
+        ConfigProperty c = new ConfigProperty();
+        c.setFeedbackConstraintsMax(0);
+        assertEquals(Integer.valueOf(1), c.getFeedbackConstraintsMax());
+        c.setFeedbackConstraintsMax(-1);
+        assertEquals(Integer.valueOf(1), c.getFeedbackConstraintsMax());
     }
 }

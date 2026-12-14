@@ -1,5 +1,6 @@
 package com.magneto.config;
 
+import com.magneto.feedback.ConstraintRefiner;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
@@ -65,7 +66,10 @@ public class ConfigProperty {
     private Integer feedbackMaxRetries = 0;
 
     /** SPEC2 §3.4：Experience Store 的 Top-k 检索条数。 */
-    private Integer feedbackExperienceK = 3;
+    /** Top-k 检索条数的默认值（SPEC2 §3.4）。上限沿用 ConstraintRefiner.DEFAULT_MAX，不另立一份。 */
+    private static final int DEFAULT_FEEDBACK_EXPERIENCE_K = 3;
+
+    private Integer feedbackExperienceK = DEFAULT_FEEDBACK_EXPERIENCE_K;
 
     /**
      * SPEC2 §3.4：Experience Store 的 JSONL 位置。
@@ -77,7 +81,7 @@ public class ConfigProperty {
     private String feedbackStorePath = null;
 
     /** SPEC2 §3.4：Constraint Refiner 单次输出的约束条数上限（防膨胀）。 */
-    private Integer feedbackConstraintsMax = 5;
+    private Integer feedbackConstraintsMax = ConstraintRefiner.DEFAULT_MAX;
 
     public Integer getFeedbackMaxRetries() {
         return feedbackMaxRetries;
@@ -92,7 +96,11 @@ public class ConfigProperty {
     }
 
     public void setFeedbackExperienceK(Integer feedbackExperienceK) {
-        this.feedbackExperienceK = feedbackExperienceK;
+        // null 必须回落到默认值：`config.feedback-experience-k=`（给了键、值为空）经 relaxed
+        // binding 就是 null，原样存下的话 feedbackLoop() 里拆箱即 NPE，而那个 NPE 会被
+        // StepFuzzRunner 的步骤级 catch(Throwable) 吃掉 → 链中断、exit 0、批次记 ok。
+        this.feedbackExperienceK = (feedbackExperienceK == null) ? DEFAULT_FEEDBACK_EXPERIENCE_K
+                : Math.max(1, feedbackExperienceK);
     }
 
     public String getFeedbackStorePath() {
@@ -108,7 +116,8 @@ public class ConfigProperty {
     }
 
     public void setFeedbackConstraintsMax(Integer feedbackConstraintsMax) {
-        this.feedbackConstraintsMax = feedbackConstraintsMax;
+        this.feedbackConstraintsMax = (feedbackConstraintsMax == null) ? ConstraintRefiner.DEFAULT_MAX
+                : Math.max(1, feedbackConstraintsMax);
     }
 
     public Boolean getProjectionInjectConstraints() {

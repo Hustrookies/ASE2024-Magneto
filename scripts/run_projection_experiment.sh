@@ -124,6 +124,11 @@ done
 REPS=$((10#$REPS)); FIRST_REP=$((10#$FIRST_REP))
 [[ $REPS -ge 1 ]]      || { echo "--reps 需 ≥1，收到: $REPS" >&2; exit 2; }
 [[ $FIRST_REP -ge 1 ]] || { echo "--first-rep 需 ≥1（rep 目录从 rep1 起编号），收到: $FIRST_REP" >&2; exit 2; }
+# --retry 0 会让 StepFuzzRunner 完整 fuzz 路径的 `while (tryCount < maxRetryCount)` 一次都不进：
+# 该步骤根本不发起合成，而 feedbackActive 下 lastFuzzSeed / lastInvokeResult 仍留着**上一个
+# 步骤甚至上一条链**的信号，FailureDiagnoser 于是静默诊断出错误的类别并写进经验库。
+# make_screen_queue.py 的 positive_int 挡得住生成器那条路，手工调 runner 挡不住，故在此挡。
+[[ $RETRY -ge 1 ]]     || { echo "--retry 需 ≥1（0 会让完整 fuzz 一次都不执行，反馈诊断会读到上一步的陈旧信号），收到: $RETRY" >&2; exit 2; }
 
 case "$MODE" in
   off|classify|full) ;;

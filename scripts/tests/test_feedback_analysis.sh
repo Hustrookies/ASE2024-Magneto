@@ -342,6 +342,23 @@ check "4i 该情形被单列披露" \
 import json;c=json.load(open('$EV4/f.json'))['cells']
 print(sum(x['triggers_without_requests'] for x in c))")" "1"
 
+# 4j. --arms 顺序颠倒（treat 在前）必须被拒绝，否则不劣化判定的方向会**静默反过来**
+#     fixture 刻意造成：正确顺序判「劣化」，颠倒顺序判「不劣化」——差一个参数就是相反的结论。
+EV4="$WORK/ev-armsorder"; mkdir -p "$EV4"
+mkmatrix "$EV4.json" "$P1"
+mkarm "$EV4" "$P1" fb-k0 5 5 4 1 0     # ss=4 == chain_len-1 → 5/5 走通
+mkarm "$EV4" "$P1" fb-k3 5 5 1 1 3     # ss=1 → 0/5 走通
+for k in 1 2 3 4 5; do mktrig "$EV4/tree/$P1/fb-k3" "$k" 1 TARGET_UNREACHED 0; done
+run_fa --evidence "$EV4" --matrix "$EV4.json" --arms fb-k0,fb-k3 --reps 5 --expect-cases 1 \
+       --out "$EV4/ok.json" --md "$EV4/ok.md"
+check "4j 正确顺序判劣化" \
+  "$(python3 -c "import json;print(json.load(open('$EV4/ok.json'))['non_degradation']['verdict'])")" "劣化"
+run_fa --evidence "$EV4" --matrix "$EV4.json" --arms fb-k3,fb-k0 --reps 5 --expect-cases 1 \
+       --out "$EV4/inv.json" --md "$EV4/inv.md"
+check "4j 臂顺序颠倒 → 非零退出" "$([ "$RC" -ne 0 ] && echo nonzero || echo zero)" "nonzero"
+check "4j 错误信息点名基线臂"  "$([ "$(grep -cF '基线' "$WORK/fa.log")" -ge 1 ] && echo yes || echo no)" "yes"
+check "4j 未产出被反向的 json" "$([ -f "$EV4/inv.json" ] && echo exists || echo absent)" "absent"
+
 # ══ 组 5：不劣化判据（三态，且不得出 p 值/置信区间）════════════════════
 # 5a. 两臂走通比例相同 → 不劣化
 check "5a 走通比例相等时判不劣化" \

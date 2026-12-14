@@ -296,4 +296,47 @@ public class ExperienceStoreTest {
         assertEquals("FAILURE", ExperienceStore.OUTCOME_FAILURE);
         assertEquals("experience-store.jsonl", ExperienceStore.FILE_NAME);
     }
+
+    // ---------- 最终评审 Important #1：用户指定的共享经验库不得被删 ----------
+
+    /**
+     * {@code config.feedback-store-path} 指向一个跨运行累积的语料库时，构造器**不得**删它。
+     * "构造即截断"只对 OUTPUT_DIR 下的默认位置成立——那里每次运行本来就该是干净的。
+     * 对用户显式指定的路径照删不误，等于每次运行都把语料库清空，而 SPEC2 §1 顺延到 1 月的
+     * 「经验净化（支持度剪枝）」与「历史脆弱分数」全都以这个语料库存在为前提。
+     * 触发方式恰恰是最自然的用法：--feedback-store-path /data/all-experience.jsonl。
+     */
+    @Test
+    public void aSharedStorePathIsAppendedToRatherThanDeleted() throws Exception {
+        File shared = new File(tmp.getRoot(), "shared-corpus.jsonl");
+        Files.write(shared.toPath(),
+                (record("CVE-OLD", 1, FailureCategory.TARGET_UNREACHED, 0.40, "FAILURE", "old").toJsonLine()
+                        + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
+
+        ExperienceStore store = new ExperienceStore(shared, false);
+        store.record(record("CVE-NEW", 2, FailureCategory.TARGET_UNREACHED, 0.40, "FAILURE", "new"));
+
+        assertEquals("旧记录必须还在（共享库只追加，不清空）", 2, store.size());
+        assertEquals(2, store.retrieveTopK(FailureCategory.TARGET_UNREACHED, 0.4, 5).size());
+    }
+
+    @Test
+    public void theRunLocalStoreIsStillTruncatedOnFirstConstruction() throws Exception {
+        File local = new File(tmp.getRoot(), "run-local.jsonl");
+        Files.write(local.toPath(),
+                (record("CVE-OLD", 1, FailureCategory.TIMEOUT, 0.60, "FAILURE", "old").toJsonLine()
+                        + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
+
+        ExperienceStore store = new ExperienceStore(local, true);
+
+        assertEquals("运行本地库必须被清空，否则上一次运行的经验会混进这一次", 0, store.size());
+    }
+
+    @Test
+    public void isRunLocalIsTrueOnlyWhenNoPathIsConfigured() {
+        assertTrue("不配路径 = 落在 OUTPUT_DIR 下 = 属于本次运行", ExperienceStore.isRunLocal(null));
+        assertTrue("空白串等同于没配", ExperienceStore.isRunLocal("   "));
+        assertFalse("配了路径就是用户自己的语料库，不属于本次运行，不得删",
+                ExperienceStore.isRunLocal("/data/all-experience.jsonl"));
+    }
 }

@@ -397,7 +397,9 @@ def render_markdown(data):
     lines.append("### 按 FailureCategory 的触发分布")
     lines.append("")
     lines.append("5 类**全部**列出。计数为 0 的类别是「本次没观测到」，不是「没统计」——")
-    lines.append("60 s 预算下 TIMEOUT 很可能为 0，只给总数会把这个差距藏起来。")
+    lines.append("只给触发总数会把这个差距藏起来。其中 TIMEOUT 结构上就近乎不可达：")
+    lines.append("`validateInvokeResult` 把「已到达 + 输入合法 + 超时」判成**成功**，闭环不会启动；")
+    lines.append("且 `FuzzRunner.TIME_OUT` 为 90000 ms，大于 60 s 的步预算。")
     lines.append("")
     lines.append("| 类别 | 触发数 | 其中翻转 |")
     lines.append("|---|---|---|")
@@ -451,6 +453,14 @@ def analyse(evidence, matrix_path, arms, reps, expect_cases, expect_arms):
             raise FeedbackError(
                 f"矩阵 {matrix_path} 里没有臂 {arm} 的 feedback_retries——"
                 f"无法判断该臂是否启用了反馈，也就无法判断缺触发文件是正常还是异常。")
+
+    # 不劣化判定是 arms[0] → arms[1] 的**方向**比较。顺序颠倒不会报错，只会把结论静默反向
+    # （同一批数据从「劣化」变成「不劣化」），所以要求 feedback_retries 严格递增。
+    ordered = [(retries_by_arm[a] or 0) for a in arms]
+    if any(ordered[i] >= ordered[i + 1] for i in range(len(ordered) - 1)):
+        raise FeedbackError(
+            f"--arms 的顺序必须是「基线臂在前、处理臂在后」：收到 {arms}，"
+            f"对应 feedback_retries = {ordered}。顺序颠倒会把不劣化判定的方向静默反转。")
 
     tree = evidence / "tree"
     if not tree.is_dir():

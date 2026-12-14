@@ -28,6 +28,22 @@
 | 磁盘 | `experiments/dec-feedback` 127 MB（含 64 MB `frozen.jar`，已 gitignore）；快照 4.0 MB | `du -sh` |
 | 严格重聚合 | 6/6 mode-dir 全部 `reps 5/5 ok`，**未**使用 `--allow-partial-reps` | `aggregate_projection_results.py` |
 
+**关于 jar 与源码的时序（重要）**：本批 30 个 rep 全部由 sha256 `fd3dfa0f…` 的 jar 跑出，
+该 jar 构建于最终评审**之前**。评审后的修复轮改动了 4 处 Java 源码
+（`ExperienceStore` 的截断语义、`FeedbackRetryLoop` 的 finally 收尾、`ConfigProperty` 两个 setter 的
+null/越界 clamp、`FailureCategory.TIMEOUT` 的 javadoc），因此**现在重新 `mvn package` 会得到
+不同的 sha256**。这不影响本批数据的有效性——四处修复对本批**行为上是惰性的**，逐条核验如下：
+
+| 修复 | 本批是否可能触发 | 一手证据 |
+|---|---|---|
+| `ExperienceStore` 共享库不截断 | 否 | 30 个 rep 的 `application.properties` 里 `--feedback-store-path` 出现 **0** 次，全部走 OUTPUT_DIR 下的运行本地默认路径，`isRunLocal` 为真，截断行为与修复前一致 |
+| `FeedbackRetryLoop` 的 finally | 否 | 30 份 `run.log.gz` 里 `StepFuzzError` **0** 命中、`Exception in thread` **0** 命中，即没有任何一次 `attempt.run()` 抛异常 |
+| `ConfigProperty` 的 null/越界 clamp | 否 | properties 里只有 `config.feedback-max-retries` 一个 feedback 键（值 0 或 3），`--feedback-k` / `--feedback-constraints-max` 均未传，走的是字段默认值而非 setter |
+| `FailureCategory.TIMEOUT` javadoc | 否 | 纯注释 |
+
+要复现本批数字，必须用 `MANIFEST` 记录的 sha256 与 git head 检出后重建，而不是用当前工作树直接
+`mvn package`。
+
 **关于 OOM 检查的口径**：计划里给的正则是 `OutOfMemoryError|java.lang.Error`，它在本仓库
 **恒命中 30/30**——Soot 会把 Guava 与注解库的方法签名打进日志，例如
 `NoSuchClassError: void <init>(java.lang.String,java.lang.Error)`，那里的 `java.lang.Error`
@@ -74,8 +90,16 @@ B4 的重试路径**不另立标准**：`FeedbackRetryLoop` 只判 `fuzzing()` �
 **k=0 的短路（进程内证据）**：`FeedbackRetryLoopTest.maxRetriesZeroShortCircuitsBeforeAnyDiagnosis`
 与 `StepFuzzRunner` 侧的 `feedbackIsInactiveWhenMaxRetriesIsZero` 证明 k=0 时闭环连诊断都不启动、
 `attempt.run` 调用次数为 0、触发日志一行不写。`feedbackLoop()` 是惰性构造，故 k=0 时
-`ExperienceStore` 与 `FeedbackTriggerLog` **一次都不被创建**，`output/` 里不会多出任何文件——
-本次批次的 15 个 `fb-k0` rep 全部无触发文件、`feedback-llm-calls.txt` 全为 0，与之一致。
+`ExperienceStore` 与 `FeedbackTriggerLog` **一次都不被创建**。
+
+⚠️ **准确的说法是「k=0 臂不产生 `experience-store.jsonl` 与 `feedback-trigger-count.txt`」，
+而不是「`output/` 里不会多出任何文件」**：`Magneto.java:288-300` 在
+`-Dmagneto.llm.calls.metric=true` 下**无条件**写出三个计数文件，而 runner 恒开这个开关，
+所以 `feedback-llm-calls.txt` 与 `feedback-cache-hits.txt` 在 k=0 臂也存在
+（`f18be25f` 一个都不写）。这两个文件的值恒为 `0` / `0\n0`，是"闭环没启动"的**证据**
+而不是它的副作用；`feedback_analysis.py` 甚至把它们的存在当作硬前提（缺了就报错，
+因为"缺失"与"值为 0"必须可区分）。本次批次 15 个 `fb-k0` rep 全部无触发文件、
+`feedback-llm-calls.txt` 全为 0，与上述一致。
 
 ---
 
@@ -159,7 +183,9 @@ B4 的重试路径**不另立标准**：`FeedbackRetryLoop` 只判 `fuzzing()` �
 ### 按 FailureCategory 的触发分布
 
 5 类**全部**列出。计数为 0 的类别是「本次没观测到」，不是「没统计」——
-60 s 预算下 TIMEOUT 很可能为 0，只给总数会把这个差距藏起来。
+只给触发总数会把这个差距藏起来。其中 TIMEOUT 结构上就近乎不可达：
+`validateInvokeResult` 把「已到达 + 输入合法 + 超时」判成**成功**，闭环不会启动；
+且 `FuzzRunner.TIME_OUT` 为 90000 ms，大于 60 s 的步预算。
 
 | 类别 | 触发数 | 其中翻转 |
 |---|---|---|
@@ -316,7 +342,8 @@ triggers > 0 and flips > 0   → 「翻转 M/N 次（详见逐案例表）」
 1. 定长反馈闭环**接通了**：30 rep 里触发 14 次、翻转 4 次，触发日志五列格式正确，
    类别与分数可由 `FailureDiagnoser` 的信号复算。
 2. k=0 与 `f18be25f` 在断点步骤的 prompt 集合上**等价**（运行级 `EQUIVALENT` + 进程内短路证据
-   + 代码审查），且 k=0 臂不产生任何反馈产物。
+   + 代码审查），且 k=0 臂不产生 `experience-store.jsonl` 与 `feedback-trigger-count.txt`。
+   （**不是**"不产生任何新文件"：两个计数文件在 k=0 臂也存在，值恒为 0，见 §2。）
 3. 两个 LLM 计数器**互斥且完备**：四次运行的 `llm-calls + feedback-llm-calls` 都等于
    `steps.csv` 的 `llm_calls` 之和。
 4. 在这 3 个案例、60 s 预算、n=5 下，k=3 **没有让走通比例变差**（两臂都是 0），
@@ -343,7 +370,12 @@ triggers > 0 and flips > 0   → 「翻转 M/N 次（详见逐案例表）」
    不确定性会让消融无法归因。
 7. **不能说 5 类失败都被观测到了。** 枚举齐全（5 类），但本批只出现 2 类：
    `TARGET_UNREACHED` 13 次、`REACHED_NOT_TRIGGERED` 1 次；`COMPILE_ERROR`、
-   `RUNTIME_EXCEPTION`、`TIMEOUT` 均为 **0**。`TIMEOUT` 为 0 与 60 s 预算直接相关。
+   `RUNTIME_EXCEPTION`、`TIMEOUT` 均为 **0**。`TIMEOUT` 为 0 **不是**"预算不够"造成的，
+   而是两条结构性原因：① `StepFuzzRunner.validateInvokeResult`（L946-948）对
+   `TestTimedOutException` 返回 `ValidateResult(true, …)`——「已到达 + 输入合法 + 超时」
+   被那个**唯一的成功判据**判成成功，`fuzzing()` 返回非 null，闭环根本不启动；
+   ② `FuzzRunner.TIME_OUT = 90000 ms` **大于**本批 60 s 的步预算，单次 invoke 在预算内
+   跑不到自己的超时。故 TIMEOUT 只在「超时且同时 NotReached / 输入非法」时才可能出现。
    只报触发总数会把"5 类枚举齐全"与"实际只观测到 2 类"的差距藏起来，故 `feedback.md`
    强制列出全部 5 类、未观测到的显式记 0。
 8. **案例选择有偏。** 这 3 个案例是**故意**挑的"断点步骤必然失败"的对（D4 数据显示

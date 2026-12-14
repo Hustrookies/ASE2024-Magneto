@@ -426,4 +426,54 @@ public class FeedbackRetryLoopTest {
                     : AttemptOutcome.success(value, seed, result);
         }
     }
+
+    // ---------- 最终评审 Important #2：attempt 抛异常时触发日志与 state 不得丢 ----------
+
+    /**
+     * attempt 抛异常（{@code askGPT} 的 IOException 是现实场景）时，触发日志仍必须落一行。
+     *
+     * <p>否则异常会一路传到 {@code StepFuzzRunner} 的外层 {@code catch (Throwable)}，
+     * 它 {@code break} 掉整条链并**跳过** {@code if (projectionActive)} 的埋点块，
+     * 而 JVM 仍然 exit 0、批次仍然记 ok —— "闭环跑过了"这个事实在数据上彻底消失。
+     * 那正是触发计数器存在要消除的歧义（SPEC2 §3.3）：分不清"没效果"和"没跑起来"。
+     */
+    @Test
+    public void aThrowingAttemptStillWritesTheTriggerLine() throws Exception {
+        FeedbackRetryLoop loop = loop(3);
+        try {
+            loop.retry(Collections.singletonList("base"), "CVE-X", 2, failedBaseline(),
+                    new FeedbackState(),
+                    (FuzzAttempt<String>) constraints -> { throw new IOException("askGPT failed"); });
+            fail("异常必须原样向上抛，不能被吞掉");
+        } catch (IOException expected) {
+            // 期望：调用方仍能感知失败
+        }
+
+        List<String> lines = Files.readAllLines(triggerLog.getFile().toPath(), StandardCharsets.UTF_8);
+        assertEquals("触发日志必须恰好一行", 1, lines.size());
+        String[] cols = lines.get(0).split("\t", -1);
+        assertEquals("五列格式不变", 5, cols.length);
+        assertEquals("CVE-X", cols[0]);
+        assertEquals("2", cols[1]);
+        assertEquals("抛异常时不许谎报翻转", "false", cols[4]);
+    }
+
+    @Test
+    public void aThrowingAttemptStillLeavesAnUsableState() throws Exception {
+        FeedbackRetryLoop loop = loop(3);
+        FeedbackState state = new FeedbackState();
+        try {
+            loop.retry(Collections.singletonList("base"), "CVE-X", 2, failedBaseline(), state,
+                    (FuzzAttempt<String>) constraints -> { throw new IOException("boom"); });
+            fail("异常必须向上抛");
+        } catch (IOException expected) {
+            // 期望
+        }
+
+        assertTrue("state 必须记着闭环启动过", state.isTriggered());
+        assertEquals("retries 停在抛异常的那一轮", 1, state.getRetries());
+        assertFalse("没成功就不许标成翻转", state.isFlipped());
+        assertEquals("类别必须已填好，埋点才有东西可拷", FailureCategory.REACHED_NOT_TRIGGERED,
+                state.getLastCategory());
+    }
 }

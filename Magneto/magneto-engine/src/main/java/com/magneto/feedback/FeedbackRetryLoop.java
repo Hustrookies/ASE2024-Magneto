@@ -79,30 +79,38 @@ public class FeedbackRetryLoop {
         List<String> constraints = initialConstraints;
         state.setTriggered(true);
 
-        for (int r = 1; r <= maxRetries && result == null; r++) {
-            FailureDiagnosis diagnosis = diagnoser.diagnose(seed, invoke, constraints);
-            state.setRetries(r);
-            state.setLastCategory(diagnosis.getCategory());
+        // 收尾必须放在 finally 里：attempt.run() 抛异常（askGPT 的 IOException 是现实场景）时，
+        // 异常会一路传到 StepFuzzRunner 的外层 catch(Throwable)，它 break 掉整条链并**跳过**
+        // if(projectionActive) 的埋点块，而 JVM 仍 exit 0、批次仍记 ok。触发日志是这条链上
+        // "闭环确实跑过"唯一的落盘证据，丢了就分不清"没效果"和"没跑起来"（SPEC2 §3.3）。
+        try {
+            for (int r = 1; r <= maxRetries && result == null; r++) {
+                FailureDiagnosis diagnosis = diagnoser.diagnose(seed, invoke, constraints);
+                state.setRetries(r);
+                state.setLastCategory(diagnosis.getCategory());
 
-            List<ExperienceRecord> hints = store.retrieveTopK(diagnosis.getCategory(),
-                    ExperienceStore.bandOf(diagnosis.getScore()), experienceK);
-            constraints = refiner.refine(withHints(constraints, hints), diagnosis, execTraceOf(invoke));
+                List<ExperienceRecord> hints = store.retrieveTopK(diagnosis.getCategory(),
+                        ExperienceStore.bandOf(diagnosis.getScore()), experienceK);
+                constraints = refiner.refine(withHints(constraints, hints), diagnosis, execTraceOf(invoke));
 
-            AttemptOutcome<T> outcome = attempt.run(constraints);
-            result = outcome.getResult();
-            seed = outcome.getLastSeed();
-            invoke = outcome.getLastInvokeResult();
+                AttemptOutcome<T> outcome = attempt.run(constraints);
+                result = outcome.getResult();
+                seed = outcome.getLastSeed();
+                invoke = outcome.getLastInvokeResult();
 
-            store.record(new ExperienceRecord(caseId, step, diagnosis.getCategory(), diagnosis.getScore(),
-                    constraints, result != null ? ExperienceStore.OUTCOME_SUCCESS
-                            : ExperienceStore.OUTCOME_FAILURE));
+                store.record(new ExperienceRecord(caseId, step, diagnosis.getCategory(), diagnosis.getScore(),
+                        constraints, result != null ? ExperienceStore.OUTCOME_SUCCESS
+                                : ExperienceStore.OUTCOME_FAILURE));
+            }
+
+        } finally {
+            // 触发日志每次进入分支只写一行，retries 与 flipped 是这一行的两列。
+            // 行数 = 触发次数，第 5 列为 true 的行数 = 翻转次数；验收第 10 条的措辞闸门
+            // 完全建立在这两个数上。抛异常时 flipped 必为 false，retries 停在出事那一轮。
+            // onTrigger 内部自带 catch(Throwable)，不会覆盖原始异常。
+            state.setFlipped(result != null);
+            triggerLog.onTrigger(caseId, step, state.getLastCategory(), state.getRetries(), state.isFlipped());
         }
-
-        // 触发日志每次进入分支只写一行，retries 与 flipped 是这一行的两列。
-        // 行数 = 触发次数，第 5 列为 true 的行数 = 翻转次数；验收第 10 条的措辞闸门
-        // 完全建立在这两个数上。
-        state.setFlipped(result != null);
-        triggerLog.onTrigger(caseId, step, state.getLastCategory(), state.getRetries(), state.isFlipped());
         return result;
     }
 
