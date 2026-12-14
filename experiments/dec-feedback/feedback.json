@@ -1,0 +1,480 @@
+{
+  "experiment": "dec-feedback",
+  "evidence": "experiments/dec-feedback",
+  "matrix": "experiments/dec-feedback.json",
+  "arms": [
+    "fb-k0",
+    "fb-k3"
+  ],
+  "reps_expected": 5,
+  "cases": [
+    "OmegaTester__CVE-2020-13973",
+    "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+    "elasticsearch-maven-plugin__CVE-2018-1002201"
+  ],
+  "budget_ms": 60000,
+  "feedback_retries_by_arm": {
+    "fb-k0": 0,
+    "fb-k3": 3
+  },
+  "totals": {
+    "triggers": 14,
+    "flips": 4,
+    "by_category": {
+      "COMPILE_ERROR": 0,
+      "RUNTIME_EXCEPTION": 0,
+      "TARGET_UNREACHED": 13,
+      "TIMEOUT": 0,
+      "REACHED_NOT_TRIGGERED": 1
+    },
+    "flips_by_category": {
+      "COMPILE_ERROR": 0,
+      "RUNTIME_EXCEPTION": 0,
+      "TARGET_UNREACHED": 3,
+      "TIMEOUT": 0,
+      "REACHED_NOT_TRIGGERED": 1
+    },
+    "unknown_categories": [],
+    "by_category_extra": {},
+    "malformed_trigger_lines": 0
+  },
+  "verdict": "翻转 4/14 次（详见逐案例表）",
+  "llm_comparison": {
+    "fb-k0": {
+      "n": 15,
+      "mean_llm_calls": 1.2666666666666666,
+      "sd_llm_calls": 0.45773770821706344,
+      "total_llm_calls": 19,
+      "mean_feedback_llm_calls": 0.0,
+      "total_feedback_llm_calls": 0,
+      "mean_cache_hits": 0.0,
+      "total_cache_hits": 0
+    },
+    "fb-k3": {
+      "n": 15,
+      "mean_llm_calls": 1.4,
+      "sd_llm_calls": 0.50709255283711,
+      "total_llm_calls": 21,
+      "mean_feedback_llm_calls": 2.3333333333333335,
+      "total_feedback_llm_calls": 35,
+      "mean_cache_hits": 0.06666666666666667,
+      "total_cache_hits": 1
+    }
+  },
+  "non_degradation": {
+    "verdict": "不劣化",
+    "baseline_arm": "fb-k0",
+    "treatment_arm": "fb-k3",
+    "cells": [
+      {
+        "pair": "OmegaTester__CVE-2020-13973",
+        "comparable": true,
+        "fb-k0": {
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "n": 5,
+          "mean_success_step": 1.6
+        },
+        "fb-k3": {
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "n": 5,
+          "mean_success_step": 2.0
+        }
+      },
+      {
+        "pair": "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+        "comparable": true,
+        "fb-k0": {
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "n": 5,
+          "mean_success_step": 0.8
+        },
+        "fb-k3": {
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "n": 5,
+          "mean_success_step": 1.0
+        }
+      },
+      {
+        "pair": "elasticsearch-maven-plugin__CVE-2018-1002201",
+        "comparable": true,
+        "fb-k0": {
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "n": 5,
+          "mean_success_step": 1.0
+        },
+        "fb-k3": {
+          "walked": 0,
+          "walk_fraction": 0.0,
+          "n": 5,
+          "mean_success_step": 1.2
+        }
+      }
+    ],
+    "incomplete": [],
+    "degraded": [],
+    "walk_degenerate": true,
+    "criteria": "主判据 walk_fraction（success_step == chain_len − 1），两臂相等时次判据 mean_success_step"
+  },
+  "cells": [
+    {
+      "pair": "OmegaTester__CVE-2020-13973",
+      "arm": "fb-k0",
+      "reps": 5,
+      "feedback_retries": 0,
+      "triggers": 0,
+      "flips": 0,
+      "by_category": {
+        "COMPILE_ERROR": 0,
+        "RUNTIME_EXCEPTION": 0,
+        "TARGET_UNREACHED": 0,
+        "TIMEOUT": 0,
+        "REACHED_NOT_TRIGGERED": 0
+      },
+      "unknown_categories": [],
+      "malformed_trigger_lines": 0,
+      "trigger_files_found": 0,
+      "triggers_without_requests": 0,
+      "llm_calls": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "feedback_llm_calls": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "cache_hits": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "outcome": {
+        "n": 5,
+        "walked": 0,
+        "walk_fraction": 0.0,
+        "distribution": [
+          {
+            "chain_len": 4,
+            "success_step": 0,
+            "count": 1
+          },
+          {
+            "chain_len": 4,
+            "success_step": 2,
+            "count": 4
+          }
+        ],
+        "n_saturated": 1,
+        "saturated": false,
+        "mean_fuzz_chain_time_ms": 14132.4,
+        "mean_success_step": 1.6
+      }
+    },
+    {
+      "pair": "OmegaTester__CVE-2020-13973",
+      "arm": "fb-k3",
+      "reps": 5,
+      "feedback_retries": 3,
+      "triggers": 2,
+      "flips": 2,
+      "by_category": {
+        "COMPILE_ERROR": 0,
+        "RUNTIME_EXCEPTION": 0,
+        "TARGET_UNREACHED": 2,
+        "TIMEOUT": 0,
+        "REACHED_NOT_TRIGGERED": 0
+      },
+      "unknown_categories": [],
+      "malformed_trigger_lines": 0,
+      "trigger_files_found": 2,
+      "triggers_without_requests": 0,
+      "llm_calls": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "feedback_llm_calls": [
+        1,
+        2,
+        0,
+        0,
+        0
+      ],
+      "cache_hits": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "outcome": {
+        "n": 5,
+        "walked": 0,
+        "walk_fraction": 0.0,
+        "distribution": [
+          {
+            "chain_len": 4,
+            "success_step": 2,
+            "count": 5
+          }
+        ],
+        "n_saturated": 2,
+        "saturated": false,
+        "mean_fuzz_chain_time_ms": 38518.6,
+        "mean_success_step": 2.0
+      }
+    },
+    {
+      "pair": "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+      "arm": "fb-k0",
+      "reps": 5,
+      "feedback_retries": 0,
+      "triggers": 0,
+      "flips": 0,
+      "by_category": {
+        "COMPILE_ERROR": 0,
+        "RUNTIME_EXCEPTION": 0,
+        "TARGET_UNREACHED": 0,
+        "TIMEOUT": 0,
+        "REACHED_NOT_TRIGGERED": 0
+      },
+      "unknown_categories": [],
+      "malformed_trigger_lines": 0,
+      "trigger_files_found": 0,
+      "triggers_without_requests": 0,
+      "llm_calls": [
+        1,
+        2,
+        2,
+        2,
+        2
+      ],
+      "feedback_llm_calls": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "cache_hits": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "outcome": {
+        "n": 5,
+        "walked": 0,
+        "walk_fraction": 0.0,
+        "distribution": [
+          {
+            "chain_len": 3,
+            "success_step": 0,
+            "count": 1
+          },
+          {
+            "chain_len": 3,
+            "success_step": 1,
+            "count": 4
+          }
+        ],
+        "n_saturated": 5,
+        "saturated": true,
+        "mean_fuzz_chain_time_ms": 70817.6,
+        "mean_success_step": 0.8
+      }
+    },
+    {
+      "pair": "RuoYi-Vue-Multi-Tenant+multi-tenant-server__CVE-2020-5408",
+      "arm": "fb-k3",
+      "reps": 5,
+      "feedback_retries": 3,
+      "triggers": 6,
+      "flips": 1,
+      "by_category": {
+        "COMPILE_ERROR": 0,
+        "RUNTIME_EXCEPTION": 0,
+        "TARGET_UNREACHED": 5,
+        "TIMEOUT": 0,
+        "REACHED_NOT_TRIGGERED": 1
+      },
+      "unknown_categories": [],
+      "malformed_trigger_lines": 0,
+      "trigger_files_found": 5,
+      "triggers_without_requests": 0,
+      "llm_calls": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "feedback_llm_calls": [
+        3,
+        4,
+        3,
+        3,
+        3
+      ],
+      "cache_hits": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "outcome": {
+        "n": 5,
+        "walked": 0,
+        "walk_fraction": 0.0,
+        "distribution": [
+          {
+            "chain_len": 3,
+            "success_step": 1,
+            "count": 5
+          }
+        ],
+        "n_saturated": 5,
+        "saturated": true,
+        "mean_fuzz_chain_time_ms": 278307.2,
+        "mean_success_step": 1.0
+      }
+    },
+    {
+      "pair": "elasticsearch-maven-plugin__CVE-2018-1002201",
+      "arm": "fb-k0",
+      "reps": 5,
+      "feedback_retries": 0,
+      "triggers": 0,
+      "flips": 0,
+      "by_category": {
+        "COMPILE_ERROR": 0,
+        "RUNTIME_EXCEPTION": 0,
+        "TARGET_UNREACHED": 0,
+        "TIMEOUT": 0,
+        "REACHED_NOT_TRIGGERED": 0
+      },
+      "unknown_categories": [],
+      "malformed_trigger_lines": 0,
+      "trigger_files_found": 0,
+      "triggers_without_requests": 0,
+      "llm_calls": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "feedback_llm_calls": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "cache_hits": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "outcome": {
+        "n": 5,
+        "walked": 0,
+        "walk_fraction": 0.0,
+        "distribution": [
+          {
+            "chain_len": 5,
+            "success_step": 1,
+            "count": 5
+          }
+        ],
+        "n_saturated": 5,
+        "saturated": true,
+        "mean_fuzz_chain_time_ms": 61446.0,
+        "mean_success_step": 1.0
+      }
+    },
+    {
+      "pair": "elasticsearch-maven-plugin__CVE-2018-1002201",
+      "arm": "fb-k3",
+      "reps": 5,
+      "feedback_retries": 3,
+      "triggers": 6,
+      "flips": 1,
+      "by_category": {
+        "COMPILE_ERROR": 0,
+        "RUNTIME_EXCEPTION": 0,
+        "TARGET_UNREACHED": 6,
+        "TIMEOUT": 0,
+        "REACHED_NOT_TRIGGERED": 0
+      },
+      "unknown_categories": [],
+      "malformed_trigger_lines": 0,
+      "trigger_files_found": 5,
+      "triggers_without_requests": 0,
+      "llm_calls": [
+        1,
+        1,
+        2,
+        1,
+        1
+      ],
+      "feedback_llm_calls": [
+        3,
+        3,
+        4,
+        3,
+        3
+      ],
+      "cache_hits": [
+        0,
+        0,
+        1,
+        0,
+        0
+      ],
+      "outcome": {
+        "n": 5,
+        "walked": 0,
+        "walk_fraction": 0.0,
+        "distribution": [
+          {
+            "chain_len": 5,
+            "success_step": 1,
+            "count": 4
+          },
+          {
+            "chain_len": 5,
+            "success_step": 2,
+            "count": 1
+          }
+        ],
+        "n_saturated": 5,
+        "saturated": true,
+        "mean_fuzz_chain_time_ms": 257196.6,
+        "mean_success_step": 1.2
+      }
+    }
+  ],
+  "notes": {
+    "no_significance": "本报告不做显著性检验，也不给出 p 值或区间估计。理由：30 个 rep 分到 3 个案例、RNG 未播种（SPEC2 §1 把播种列为非目标），同一案例的两臂不是真正的配对样本，n=5 的逐案例比较也不具备区分「效应不存在」与「测量是噪声」的功效。B3 的 D4 已用 df=2 的 795,878 ms 区间宽度演示过这类检验的算术后果。因此这里只报三态的不劣化判定（不劣化 / 劣化 / 无法判定）与逐案例的原始分布。",
+    "cache_hits": "缓存命中的请求不计入任何一个计数器：GPTSolver 命中 QUERY_RECORD_MAP 时直接返回，不发真实 API 请求，故 llm-calls.txt 与 feedback-llm-calls.txt 记的都是**真实请求数**，两者互斥、之和等于该 rep 的真实请求总数。命中数单列在 cache_hits 一栏，因为它影响成本却不影响请求计数，混进去会让两臂的成本对比失真（阶段 A bug #7）。"
+  }
+}

@@ -37,7 +37,7 @@ groundtruth_note         Magneto/groundtruth/ 在 f18be25f..HEAD 之间**未改�
 
 案例 elasticsearch-maven-plugin__CVE-2018-1002201（--project Evaluation_Data/client-apps/elasticsearch-maven-plugin）
 共同参数 --mode full --reps 1 --first-rep 1 --fuzz-time 60000 --chains 1 --retry 1 --dump-prompts
-产物根 experiments/dec-feedback/snapshot/<臂>/full/rep1/
+产物根 experiments/dec-feedback-snapshot/<臂>/full/rep1/
 
 | 臂 | 目录 | jar | 额外开关 | exit | 墙钟 | llm-calls | feedback-llm-calls | prompts | 触发行数 |
 |---|---|---|---|---|---|---|---|---|---|
