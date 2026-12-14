@@ -1,0 +1,93 @@
+{
+  "mode": "full",
+  "reps_requested": 1,
+  "reps_completed": 1,
+  "llm_call_counting": {
+    "preferred": "output/llm-calls.txt — 真实 API 请求数，缓存命中不计，所有模式同一口径",
+    "fallback_jsonl": "sum of llm_calls in projection-steps.jsonl (仅 full)",
+    "fallback_log": "occurrences of \"the gpt answer:\" in run.log — 含缓存命中，偏高，不可跨模式比较"
+  },
+  "per_rep": [
+    {
+      "rep": 1,
+      "exit_status": 0,
+      "llm_calls": 1,
+      "llm_source": "llm-calls.txt (real API requests)",
+      "jar_sha256": "fd3dfa0f2076f5ecf9aae372d8c81d4f83984794e2ee47c23f5bd666d5e9de99",
+      "instrumented_steps": 2,
+      "log_gpt_answers": 1,
+      "analysis_time_ms": 43774,
+      "fuzz_time_ms": 72887,
+      "total_time_ms": 116770,
+      "total_success_step": 1,
+      "projection_steps": 4,
+      "projection_breakpoints": 2,
+      "kind_histogram": {
+        "PASSTHROUGH": 1,
+        "CONDITIONAL_SELECT": 1,
+        "SIMPLE_DERIVATION": 1,
+        "UNKNOWN": 1
+      }
+    }
+  ],
+  "across_reps": {
+    "total_success_step": {
+      "n": 1,
+      "mean": 1.0,
+      "stdev": null,
+      "min": 1,
+      "max": 1
+    },
+    "total_time_ms": {
+      "n": 1,
+      "mean": 116770.0,
+      "stdev": null,
+      "min": 116770,
+      "max": 116770
+    },
+    "analysis_time_ms": {
+      "n": 1,
+      "mean": 43774.0,
+      "stdev": null,
+      "min": 43774,
+      "max": 43774
+    },
+    "fuzz_time_ms": {
+      "n": 1,
+      "mean": 72887.0,
+      "stdev": null,
+      "min": 72887,
+      "max": 72887
+    },
+    "llm_calls": {
+      "n": 1,
+      "mean": 1.0,
+      "stdev": null,
+      "min": 1,
+      "max": 1
+    }
+  },
+  "chain_level_pooled": {
+    "_note": "pooled over chains AND reps; stdev is dominated by between-chain variance",
+    "success_step": {
+      "n": 1,
+      "mean": 1.0,
+      "stdev": null,
+      "min": 1,
+      "max": 1
+    },
+    "fuzz_chain_time_ms": {
+      "n": 1,
+      "mean": 62228.0,
+      "stdev": null,
+      "min": 62228,
+      "max": 62228
+    }
+  },
+  "projection": {
+    "skipped_steps": 1,
+    "upgraded_steps": 0,
+    "total_steps_instrumented": 2,
+    "llm_calls_total_from_jsonl": 1
+  }
+}
