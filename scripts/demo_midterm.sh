@@ -21,6 +21,9 @@
 #   --keep            跑完保留产物（默认调 clean_run_dir.sh 后整目录删除）
 #   --dry-run         前置检查照跑、命令照打印，但不启动 JVM
 #   --render-table D  只对已有产物目录 D 打印对照表（不需凭证、不跑 JVM）
+#   --runner PATH     替代 run_projection_experiment.sh 的命令（测试/调试用；
+#                     让主路径的「渲染失败 / 超预算 / 单臂失败」三条分支能在 1 秒内被测到，
+#                     否则每条都要真跑一次 JVM 并真调 LLM）
 #   -h | --help
 #
 # 为什么这些默认值是这些：
@@ -63,6 +66,8 @@ WORKDIR="runs/demo-midterm"
 KEEP=0
 DRY_RUN=0
 RENDER_TABLE=""
+RUNNER_OVERRIDE=""
+RUN_FAILED=0
 
 die()  { local msg="$1" rc="${2:-3}"; echo "ERROR: $msg" >&2; exit "$rc"; }
 usage() {
@@ -91,6 +96,7 @@ while [ $# -gt 0 ]; do
     --keep)      KEEP=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
     --render-table) need_val "$1" "${2-}"; RENDER_TABLE="$2"; shift 2 ;;
+    --runner)    need_val "$1" "${2-}"; RUNNER_OVERRIDE="$2"; shift 2 ;;
     -h|--help)   usage 0 ;;
     *)           die "未知选项: $1（--help 看用法）" 2 ;;
   esac
@@ -255,6 +261,7 @@ if [ -z "${MAGNETO_GPT_TOKEN:-}" ]; then
   die "MAGNETO_GPT_TOKEN 未设置。demo 要真调 LLM，没有凭证就跑不出对照。
        请先执行： set -a && . /root/.magneto/gpt.env && set +a" 3
 fi
+if [ -n "$RUNNER_OVERRIDE" ]; then RUNNER="$RUNNER_OVERRIDE"; fi
 [ -f "$RUNNER" ]  || die "找不到运行脚本 $RUNNER" 3
 [ -f "$CLEANER" ] || die "找不到清理脚本 $CLEANER" 3
 [ -f "$JAR" ]     || die "找不到 jar: $JAR（demo 用 B4 的冻结副本，不重新构建；
@@ -326,6 +333,15 @@ cleanup() {
   # dry-run 不许改仓库：它只是打印计划，没有跑过任何东西，也就没有副作用要复原。
   if [ "$DRY_RUN" -eq 1 ]; then return $rc; fi
   restore_groundtruth
+  if [ "$RUN_FAILED" -eq 1 ]; then
+    # 失败时**必须**留下证据：脚本在失败分支里让读者去看 <workdir>/<arm>.console.log，
+    # 而 EXIT trap 若照常规把 workdir 整个删掉，被指向的那份日志就由同一次执行销毁了——
+    # 现场只剩 stdout 上 tail -15 的残片。
+    echo
+    echo "⚠️  本次运行失败，**保留**产物目录以便排查：$WORKDIR_ABS"
+    echo "    排查完请手动清理：bash scripts/clean_run_dir.sh '$WORKDIR_ABS' && rm -rf '$WORKDIR_ABS'"
+    return $rc
+  fi
   if [ "$KEEP" -eq 1 ]; then
     echo
     echo "--keep：产物保留在 $WORKDIR_ABS（约 $(du -sh "$WORKDIR_ABS" 2>/dev/null | cut -f1)）"
@@ -392,6 +408,7 @@ for arm in off full; do
   t0=$(date +%s)
   if ! eval "$(cmd_for "$arm")" >"$WORKDIR_ABS/$arm.console.log" 2>&1; then
     FAILED_ARM="$arm"
+    RUN_FAILED=1
     echo "[$arm] 失败，末尾输出："
     tail -15 "$WORKDIR_ABS/$arm.console.log" | sed 's/^/    /'
     break
@@ -414,7 +431,18 @@ echo
 echo "════════════════════════════════════════════════════════════"
 echo " off vs full 对照（同一份冻结 jar、同一案例、同一预算）"
 echo "════════════════════════════════════════════════════════════"
-render_table "$WORKDIR_ABS"
+# ⚠️ 必须接住退出码：render_table 内部的 python 用 SystemExit(3) 报错（summary.json 缺失 /
+#    JSON 解析失败 / per_rep 为空），而本脚本是 `set -uo pipefail` **没有 -e**，
+#    不接的话 3 会被吞掉，接着照样打印 VERDICT=PASS 并 exit 0——
+#    那就是「聚合器坏了却宣称演示成功」，与凭证缺失时那张空表是同一种事故。
+if ! render_table "$WORKDIR_ABS"; then
+  echo
+  echo "ELAPSED=${ELAPSED}s"
+  echo "BUDGET=${BUDGET}s"
+  echo "VERDICT=FAIL"
+  echo "（两臂都跑完了，但对照表渲染失败——产物不完整或聚合器出错。**不得**把这当成演示成功。）"
+  exit 1
+fi
 
 echo
 if [ "$ELAPSED" -le "$BUDGET" ]; then

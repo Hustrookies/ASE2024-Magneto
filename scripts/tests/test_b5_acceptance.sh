@@ -35,11 +35,14 @@ eq(){ if [ "$1" = "$2" ]; then p "$3"; else f "$3（期望 [$2] 实得 [$1]）";
 # cnt <文件> <ERE>  —— 命中行数；文件不存在时输出 0（不报错）
 cnt(){ local c; c=$(grep -cE "$2" "$1" 2>/dev/null || true); echo "${c:-0}"; }
 # rng <文件> <起始节标题ERE> <结束节标题ERE> <ERE>  —— 只在两节之间数命中行数
+# ⚠️ 模式一律经 **ENVIRON** 传进 awk，不能用 `awk -v`：`-v` 会**处理转义序列**，
+#    `^\[1\]` 会被吃成 `^[1]`（字符类，只匹配 "1"）、`2\.2` 会被吃成 `2.2`（`.` 成了通配符）。
+#    gawk 对后者只打一条被 2>/dev/null 吞掉的警告，对前者一声不响——于是那条检查从未生效过。
 rng(){
-  awk -v a="$2" -v b="$3" -v pat="$4" '
-    $0 ~ a {ins=1; next}
-    $0 ~ b {ins=0}
-    ins && $0 ~ pat {c++}
+  RNG_A="$2" RNG_B="$3" RNG_PAT="$4" awk '
+    $0 ~ ENVIRON["RNG_A"]   {ins=1; next}
+    $0 ~ ENVIRON["RNG_B"]   {ins=0}
+    ins && $0 ~ ENVIRON["RNG_PAT"] {c++}
     END{print c+0}' "$1" 2>/dev/null || echo 0
 }
 
@@ -105,7 +108,7 @@ ge "$(cnt "$REPORT" '^\*\*状态：(完成|部分|未做)')" 9 "九项各自给�
   # 措辞纪律
   ge "$(cnt "$REPORT" 'walked|走通')" 1 "披露了 B4 的 walked 全 0 / 走通判据失去判别力"
   ge "$(cnt "$REPORT" '单次新增|合并后')" 1 "主动说明了「≤5 条」指单次新增而非合并后总长"
-  eq "$(cnt "$REPORT" '显著优于|显著劣于|显著提升|显著下降')" "0" "不含无检验支撑的方向性措辞"
+  eq "$(cnt "$REPORT" '显著[优劣高低提升下降增多减少降低更低更高]')" "0" "不含无检验支撑的「显著+方向词」措辞"
   eq "$(cnt "$REPORT" '\.pptx')" "0" "不含 PPT 交付声称（PPT 由朱一丁本人完成，不在本会话范围）"
   eq "$(cnt "$REPORT" 'sk-[A-Za-z0-9]')" "0" "不含密钥"
   # B3 那一节不得把「证据不足」写成「无显著效应」（§5.2 第三类才是达标的那一类）
@@ -188,9 +191,38 @@ if [ -s "$CH2" ]; then
     ge "$(cnt "$CH2" "$t")" 1 "第 2 章对比了 $t"
   done
 
+  # ── 最终评审 Critical：不得把 VULEUT 的可达性过滤说成「在上游库内部完成」 ──
+  # VULEUT 摘要原文是 "VULEUT first analyzes the **client projects** to determine the
+  # reachability of vulnerability conditions"，动机段正是「从客户端项目传播到库内漏洞代码的输入」。
+  # 本章初稿照抄了 ../docs/创新点与自净化分析.md §3.4 的错误说法，而 Gap 1 与 Gap 2 都靠它撑起来。
+  eq "$(cnt "$CH2" '库内完成|在上游库内部|过滤在库内')" "0" \
+     "不得把 VULEUT 的可达性过滤说成「在库内完成」（与其摘要原文相反）"
+  ge "$(cnt "$CH2" '先分析客户端项目|分析客户端项目')" 1 \
+     "  且如实写出 VULEUT 分析的是客户端项目"
+  ge "$(cnt "$CH2" '待核实|待读全文|仅基于其\*\*摘要\*\*|基于摘要')" 1 \
+     "  且明确标注对 VULEUT 的强对比尚未读全文核实"
+  # 参考文献 [1] 的作者与文献类型（arXiv v3 作者页为 4 人、FORGE 2025 会议论文）
+  eq "$(cnt "$CH2" 'Xu T')" "0" "参考文献 [1] 不含 Tongtong Xu（arXiv v3 作者页只有 4 人）"
+  REF1=$(grep -E '^\[1\] ' "$CH2" 2>/dev/null | head -1)
+  if printf '%s' "$REF1" | grep -qF '[C]//'; then
+    p "参考文献 [1] 的文献类型是会议论文 [C]（FORGE 2025），不是 [J]"
+  else
+    f "参考文献 [1] 的文献类型是会议论文 [C]（实得：${REF1:0:90}）"
+  fi
+  if printf '%s' "$REF1" | grep -qF 'Gao Y, Hu X, Chen Z, Yang X'; then
+    p "参考文献 [1] 的作者名单是 arXiv v3 的 4 人"
+  else
+    f "参考文献 [1] 的作者名单是 arXiv v3 的 4 人（实得：${REF1:0:60}）"
+  fi
+  # §2.5 表格里「本文」的现场可满足性一格不得写成加粗的「有」（实际只落地第一层）
+  eq "$(cnt "$CH2" '\| \*\*有\*\*（三层漏斗的第三层，规划中）')" "0" \
+     "§2.5 表格里「本文」的现场可满足性不得写成加粗的「有」（实际只落地第一层）"
+
   # 措辞纪律：无检验支撑时禁用方向性措辞。
   # ⚠️ 这是负向断言，会被「驳斥句」自己触发——若命中，改文档措辞，不给检查开例外。
-  eq "$(cnt "$CH2" '显著优于|显著劣于|显著提升|显著下降')" "0" "全章不含无检验支撑的方向性措辞"
+  # ⚠️ 禁词不能只列四个精确搭配：初稿的「显著降低」与报告里的「显著更低」都能绕过。
+  #    改为「显著」+ 任意方向/程度词的通用形态，再单独放行有检验支撑的用法（本章没有）。
+  eq "$(cnt "$CH2" '显著[优劣高低提升下降增多减少降低提高]')" "0" "全章不含无检验支撑的「显著+方向词」措辞"
 
   # KaTeX：0 失败
   if node scripts/validate-katex.js "$CH2" >"$REPO_ROOT/.b5-katex.out" 2>&1; then
@@ -241,7 +273,7 @@ ge "$(cnt "$P2AUDIT" '^\*\*判定：(达成|部分|未达成)')" 4 "四项各自
   ge "${B22:-0}" 1 "2.2 判定为「部分」而不是「达成」（上游计划 §附 的判定不得上调）"
   B23=$(rng "$P2AUDIT" '^### 2\.3' '^### 2\.4' '判定：部分')
   ge "${B23:-0}" 1 "2.3 判定为「部分」而不是「达成」"
-  eq "$(cnt "$P2AUDIT" '显著优于|显著劣于|显著提升|显著下降')" "0" "不含无检验支撑的方向性措辞"
+  eq "$(cnt "$P2AUDIT" '显著[优劣高低提升下降增多减少降低更低更高]')" "0" "不含无检验支撑的「显著+方向词」措辞"
   eq "$(cnt "$P2AUDIT" '\.pptx')" "0" "不含 PPT 交付声称"
   eq "$(cnt "$P2AUDIT" 'sk-[A-Za-z0-9]')" "0" "不含密钥"
 else
@@ -270,7 +302,7 @@ if [ -s "$JANLIST" ]; then
     ge "$(cnt "$JANLIST" "$kw")" 1 "含 §七 / §1 的顺延项：$kw"
   done
   ge "$(cnt "$JANLIST" 'deferred|遗留小项|Minor')" 1 "B0—B4 的 deferred minors 有归口"
-  eq "$(cnt "$JANLIST" '显著优于|显著劣于|显著提升|显著下降')" "0" "不含无检验支撑的方向性措辞"
+  eq "$(cnt "$JANLIST" '显著[优劣高低提升下降增多减少降低更低更高]')" "0" "不含无检验支撑的「显著+方向词」措辞"
   eq "$(cnt "$JANLIST" 'sk-[A-Za-z0-9]')" "0" "不含密钥"
 else
   f "1 月清单不存在，其余各项均无从判定"
@@ -286,17 +318,34 @@ LEDGER_CSV="experiments/cost-ledger.csv"
 if [ -f "$ML" ]; then
   # 余额查询要么真查、要么显式注入；**不得**在查不到时把花费当成 0。
   # 有凭证就真查（这才是那个数字），没有就用台账里最后一次读数注入并记 NOTE 披露。
+  # ⚠️ 一律用 --out-ledger 把台账重定向到临时文件：`experiments/cost-ledger.csv` 是**已入库的
+  #    证据文件**，而验收脚本在无凭证时走 --balance-cmd 注入路径；不重定向的话，每跑一次验收
+  #    就会把注入值写进那份证据、并标成「现场查询」——把证据文件变成假证据。
+  #    （最终评审查出：入库版本的 TOTAL 行写着 8.42 / 差=1.02 元，而三份文档都写 ¥1.04。）
+  #    **不用 --no-write**：那样就测不到「脚本确实能生成合并台账」这一半。
+  TMPLEDGER="$REPO_ROOT/.b5-ledger.csv"
   if [ -n "${MAGNETO_GPT_TOKEN:-}" ]; then
-    BASH_ML=(bash "$ML")
+    BASH_ML=(bash "$ML" --out-ledger "$TMPLEDGER")
     p "有 MAGNETO_GPT_TOKEN：monthly_ledger.sh 现场查询真实余额"
   else
     LASTBAL=$(awk -F, 'NR>1 && $3 ~ /^[0-9.]+$/{b=$3} END{print b}' experiments/dec-feedback/cost-ledger.csv 2>/dev/null)
     LASTBAL=${LASTBAL:-8.40}
-    BASH_ML=(bash "$ML" --balance-cmd "echo $LASTBAL")
+    BASH_ML=(bash "$ML" --balance-cmd "echo $LASTBAL" --out-ledger "$TMPLEDGER")
     n "无 MAGNETO_GPT_TOKEN：用台账末次读数 $LASTBAL 注入（这一项不是现场查询，已披露）"
   fi
+  # 前后各取一次 sha：守的是「验收运行不得改写已入库的证据文件」。
+  # 不用 `git diff --quiet`——那比的是「工作区 vs HEAD」，只要有人合法地重新生成过台账就会红，
+  # 而它想抓的是**本次运行**有没有动它；更不能用 `git checkout --` 去"修正"，
+  # 那会把刚用真实余额重新生成的那份证据直接丢掉。
+  LEDGER_SHA_BEFORE=$(sha256sum "$LEDGER_CSV" 2>/dev/null | cut -d' ' -f1)
   "${BASH_ML[@]}" >"$REPO_ROOT/.b5-ml.out" 2>"$REPO_ROOT/.b5-ml.err"
   MLRC=$?
+  LEDGER_SHA_AFTER=$(sha256sum "$LEDGER_CSV" 2>/dev/null | cut -d' ' -f1)
+  if [ "$LEDGER_SHA_BEFORE" = "$LEDGER_SHA_AFTER" ]; then
+    p "本次验收运行没有改写已入库的 $LEDGER_CSV（sha256 前后一致）"
+  else
+    f "本次验收运行改写了已入库的 $LEDGER_CSV（--no-write 失效）"
+  fi
   eq "$MLRC" "0" "monthly_ledger.sh 退出码 0"
   for k in LLM_SPEND_YUAN DISK_PEAK_GB STALE_JAR_BATCHES FUZZ_TIME_WARNING_BATCHES; do
     ge "$(grep -c "^$k=" "$REPO_ROOT/.b5-ml.out" 2>/dev/null || true)" 1 "输出了 $k="
@@ -317,11 +366,36 @@ if [ -f "$ML" ]; then
   ge "$(grep -c 'NOTE=' "$REPO_ROOT/.b5-ml.out" 2>/dev/null || true)" 2 "至少 2 处 NOTE=（磁盘峰值是下界、B1 的 20000 ms 因 --skip-fuzz 不触发告警）"
   ge "$(grep -ciE '下界|无法追溯|没有.*监控' "$REPO_ROOT/.b5-ml.out" 2>/dev/null || true)" 1 "披露了磁盘峰值只是下界、上界无法追溯"
   ge "$(grep -c 'skip-fuzz' "$REPO_ROOT/.b5-ml.out" 2>/dev/null || true)" 1 "披露了 B1 的 20000 ms 因 --skip-fuzz 而不触发告警"
-  # 合并台账（SPEC2 §7 承诺却从未存在，由本脚本补生成）
-  [ -s "$LEDGER_CSV" ] && p "$LEDGER_CSV 已生成且非空" || f "$LEDGER_CSV 已生成且非空"
+  # 合并台账（SPEC2 §7 承诺却从未存在，由本脚本补生成）。核**已入库**的那份；
+  # 生成能力由 test_monthly_ledger.sh 的 T-ML-9/T-ML-10 守着，验收脚本不改写它。
+  [ -s "$LEDGER_CSV" ] && p "$LEDGER_CSV 已入库且非空" || f "$LEDGER_CSV 已入库且非空"
   ge "$(grep -c '^TOTAL,' "$LEDGER_CSV" 2>/dev/null || true)" 1 "  含 TOTAL 行"
   ge "$(( $(wc -l < "$LEDGER_CSV" 2>/dev/null || echo 1) - 1 ))" 5 "  含 ≥5 个批次行"
   git check-ignore -q "$LEDGER_CSV" 2>/dev/null && f "$LEDGER_CSV 没有被 .gitignore 挡住" || p "$LEDGER_CSV 没有被 .gitignore 挡住"
+  # 入库那份的 TOTAL 行必须与三份文档写的 ¥1.04 一致（评审查出它写着 1.02，
+  # 因为它是在无凭证的验收运行里被注入值覆盖过的那一份）。
+  # ⚠️ 用本脚本自己的 cnt/eq 助手，不要引 has/absent——那是 test_demo_midterm.sh 的助手，
+  #    在这里不存在，会以 "command not found" 静默失败（本文件第一版就这么写错过）。
+  TOTLINE=$(grep '^TOTAL,' "$LEDGER_CSV" 2>/dev/null | head -1)
+  # ⚠️ 必须锚定**差额字段**：TOTAL 行的第 7 列（逐批报告值合计）本身就是 1.04，
+  #    全文 grep '1.04' 会命中它，于是「余额是 8.42、差额是 1.02」那份坏台账也能通过。
+  if printf '%s' "$TOTLINE" | grep -qE -- '首末余额之差=1\.04元'; then
+    p "入库台账 TOTAL 行的差额字段是 ¥1.04（与三份文档一致，不是被注入值覆盖过的 1.02）"
+  else
+    f "入库台账 TOTAL 行的差额字段是 ¥1.04（实得：$TOTLINE）"
+  fi
+  if printf '%s' "$TOTLINE" | grep -qE -- ',8\.40,'; then
+    p "  且末次余额记的是现场查询到的 8.40"
+  else
+    f "  且末次余额记的是现场查询到的 8.40（实得：$TOTLINE）"
+  fi
+  if printf '%s' "$TOTLINE" | grep -qE -- '注入值'; then
+    f "入库台账的余额来源标注为现场查询（实得含「注入值」）"
+  else
+    p "入库台账的余额来源标注为现场查询（不是注入值）"
+  fi
+  [ -s "$TMPLEDGER" ] && p "monthly_ledger.sh 确实能生成合并台账（写到了临时路径）" || f "monthly_ledger.sh 确实能生成合并台账"
+  rm -f "$TMPLEDGER"
   # 查不到余额时必须**响亮失败**，不得把花费算成 0
   bash "$ML" --balance-cmd false >"$REPO_ROOT/.b5-ml2.out" 2>"$REPO_ROOT/.b5-ml2.err"
   RC2=$?
@@ -341,7 +415,7 @@ if [ -s "$SUMMARY" ]; then
   ge "$(cnt "$SUMMARY" 'PREREG')" 1 "记录 B3 验收第 1 条的预注册时序问题"
   ge "$(cnt "$SUMMARY" 'walked|走通')" 1 "披露 B4 的走通判据失去判别力"
   ge "$(cnt "$SUMMARY" '阴性')" 1 "有「如实记录的阴性/不确定结果」一节"
-  eq "$(cnt "$SUMMARY" '显著优于|显著劣于|显著提升|显著下降')" "0" "不含无检验支撑的方向性措辞"
+  eq "$(cnt "$SUMMARY" '显著[优劣高低提升下降增多减少降低更低更高]')" "0" "不含无检验支撑的「显著+方向词」措辞"
   eq "$(cnt "$SUMMARY" '\.pptx')" "0" "不含 PPT 交付声称"
   eq "$(cnt "$SUMMARY" 'sk-[A-Za-z0-9]')" "0" "不含密钥"
 fi
@@ -354,6 +428,20 @@ if [ -s "$WEEKLY" ]; then
 else
   f "周报文件可读（$WEEKLY）"
 fi
+
+echo "════ 跨条通用检查 ════"
+# 最终评审 Important：`SPEC2.md L307 / L334 / L341 / L464` 这类**行号引用**在 B5 自己往
+# SPEC2 头部加了 8 行之后全部失效（12 处），把读者带到无关的行——而报告开篇正写着
+# 「每个数字后面都跟着一个真实存在的文件路径，读者可以自己核」。行号引用结构上不可维护，
+# 一律改为章节/条目引用。这条检查同时守住四份文档。
+for pair in "$REPORT:中期进度报告" "$P2AUDIT:P2 自查表" "$JANLIST:1 月清单" "$REPO_ROOT/docs/stage-B-summary.md:阶段 B 总结" "$REPO_ROOT/SPEC2.md:SPEC2"; do
+  fp="${pair%%:*}"; nm="${pair##*:}"
+  [ -f "$fp" ] || continue
+  eq "$(cnt "$fp" 'SPEC2(\.md)?[` ]*L[0-9]')" "0" "$nm 不用行号引用 SPEC2（行号会随任何一次编辑失效）"
+done
+# SPEC2 那两个未勾的框必须**保持未勾**：这是「不追认未达标项」这条纪律唯一的机械守卫
+eq "$(grep -cE '^\s*- \[ \]' "$REPO_ROOT/SPEC2.md" 2>/dev/null || true)" "2" \
+   "SPEC2 里恰好 2 个未勾框（B2 第 3 条与 B3 第 1 条），没有被追认"
 
 echo
 echo "════════════════════════════════"

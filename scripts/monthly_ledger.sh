@@ -16,7 +16,12 @@
 # 选项：
 #   --balance-cmd CMD  查询当前余额的命令（默认 scripts/llm_balance.sh，输出一个数字）。
 #                      **查询失败必须让整个脚本失败**：把花费算成 0 比不报数字更糟。
-#   --no-write         不写 experiments/cost-ledger.csv
+#   --no-write         不写合并台账（**验收脚本必须带这个**：否则每跑一次验收就会用注入的
+#                      余额覆盖已入库的 experiments/cost-ledger.csv，把它变成一份假证据）
+#   --out-ledger PATH  合并台账写到 PATH 而不是默认的 experiments/cost-ledger.csv
+#   --batch NAME:DIR:SKIPFUZZ:LEDGER
+#                      替换内置的五个批次（可重复）。SKIPFUZZ 取 0/1，LEDGER 用 `-` 表示无台账。
+#                      1 月新增批次时改这里，不必改脚本；测试也用它注入假批次。
 #   -h | --help
 #
 # 输出：每个数字一行 `KEY=<值> VERDICT=PASS|FAIL`，穿插 `NOTE=` 说明口径与测量缺口，
@@ -31,8 +36,10 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
 BALANCE_CMD="bash $REPO_ROOT/scripts/llm_balance.sh"
+BALANCE_CMD_DEFAULT=1
 WRITE_LEDGER=1
 OUT_LEDGER="experiments/cost-ledger.csv"
+INJECT_BATCH=()
 
 # 阈值（逐字取自 SPEC2 §4 B5 验收第 6 条与上游计划 §0.4 / §六）
 MAX_SPEND_YUAN=6
@@ -42,8 +49,10 @@ die() { local m="$1" rc="${2:-1}"; echo "ERROR: $m" >&2; exit "$rc"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --balance-cmd) [ -n "${2:-}" ] || die "--balance-cmd 需要一个值" 2; BALANCE_CMD="$2"; shift 2 ;;
+    --balance-cmd) [ -n "${2:-}" ] || die "--balance-cmd 需要一个值" 2; BALANCE_CMD="$2"; BALANCE_CMD_DEFAULT=0; shift 2 ;;
     --no-write)    WRITE_LEDGER=0; shift ;;
+    --out-ledger)  [ -n "${2:-}" ] || die "--out-ledger 需要一个值" 2; OUT_LEDGER="$2"; shift 2 ;;
+    --batch)       [ -n "${2:-}" ] || die "--batch 需要一个值" 2; INJECT_BATCH+=("$2"); shift 2 ;;
     -h|--help)     sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)             die "未知选项: $1" 2 ;;
   esac
@@ -63,6 +72,18 @@ BATCH_LEDGERS=("" "runs/b2-screen/cost-ledger.csv" "runs/b3-deep/cost-ledger.csv
                 "runs/b3-budget/cost-ledger.csv" "experiments/dec-feedback/cost-ledger.csv")
 # 各批 RESULTS/INDEX 里已报告的口径花费（用于与「首末余额之差」交叉对账，不参与判定）
 BATCH_REPORTED=("0" "0.18" "0.77" "0.02" "0.07")
+
+if [ "${#INJECT_BATCH[@]}" -gt 0 ]; then
+  BATCH_NAMES=(); BATCH_DIRS=(); BATCH_SKIPFUZZ=(); BATCH_LEDGERS=(); BATCH_REPORTED=()
+  for spec in "${INJECT_BATCH[@]}"; do
+    IFS=':' read -r bn bd bs bl <<<"$spec"
+    [ -n "${bn:-}" ] && [ -n "${bd:-}" ] || die "--batch 需要 NAME:DIR:SKIPFUZZ:LEDGER 四段，收到 '$spec'" 2
+    [ "${bs:-0}" = "0" ] || [ "${bs:-0}" = "1" ] || die "--batch 的 SKIPFUZZ 只能是 0 或 1，收到 '${bs:-}'" 2
+    [ "${bl:--}" = "-" ] && bl=""
+    BATCH_NAMES+=("$bn"); BATCH_DIRS+=("$bd"); BATCH_SKIPFUZZ+=("${bs:-0}")
+    BATCH_LEDGERS+=("$bl"); BATCH_REPORTED+=("0")
+  done
+fi
 
 # 12 月产物的磁盘占用扫描范围（**排除 11 月的 runs/v3-***，那是 2.2 GB 的旧产物）
 DISK_DIRS=(runs/b1-skipfuzz runs/b2-screen runs/b3-deep runs/b3-budget runs/b4-feedback
@@ -108,12 +129,19 @@ CUR_BAL=$(eval "$BALANCE_CMD" 2>"$REPO_ROOT/.ml-bal.err") || {
 }
 rm -f "$REPO_ROOT/.ml-bal.err"
 CUR_BAL=$(printf '%s\n' "$CUR_BAL" | grep -E '^[0-9]+([.][0-9]+)?$' | tail -1)
+[ -n "$CUR_BAL" ] || die "余额查询没有返回可解析的数字（命令：$BALANCE_CMD）" 1
+if [ "$BALANCE_CMD_DEFAULT" -eq 1 ]; then
+  BAL_SOURCE="现场查询"; BAL_LABEL="(现场查询)"
+else
+  BAL_SOURCE="注入值"; BAL_LABEL="(注入值:--balance-cmd)"
+  note "当前余额 ¥$CUR_BAL 来自 --balance-cmd **注入**，不是现场查询；这一项的判定只在注入值可信时成立。"
+fi
 case "$CUR_BAL" in ''|*[!0-9.]*) die "余额查询返回的不是数字：'$CUR_BAL'" 1 ;; esac
 
 SPEND=$(awk -v a="$FIRST_BAL" -v b="$CUR_BAL" 'BEGIN{printf "%.2f", a-b}')
 SUM_REPORTED=$(awk 'BEGIN{s=0} {s+=$1} END{printf "%.2f", s}' <<<"$(printf '%s\n' "${BATCH_REPORTED[@]}")")
 echo "  起始余额 ¥$FIRST_BAL（$FIRST_AT，取自 $FIRST_WHERE）"
-echo "  当前余额 ¥$CUR_BAL（现场查询：$BALANCE_CMD）"
+echo "  当前余额 ¥$CUR_BAL（$BAL_SOURCE：$BALANCE_CMD）"
 echo "  逐批报告口径合计 ¥$SUM_REPORTED（B1 0 + B2 0.18 + D3 0.77 + D4 0.02 + B4 0.07）"
 DIFF=$(awk -v a="$SPEND" -v b="$SUM_REPORTED" 'BEGIN{d=a-b; if(d<0)d=-d; printf "%.2f", d}')
 if awk -v d="$DIFF" 'BEGIN{exit !(d>=0.005)}'; then
@@ -136,7 +164,7 @@ if [ "$WRITE_LEDGER" -eq 1 ]; then
   {
     echo "batch,ledger_path,first_at,first_balance,last_at,last_balance,reported_spend_yuan,note"
     printf '%s' "$ROWS"
-    echo "TOTAL,,$FIRST_AT,$FIRST_BAL,(现场查询),$CUR_BAL,$SUM_REPORTED,首末余额之差=${SPEND}元"
+    echo "TOTAL,,$FIRST_AT,$FIRST_BAL,$BAL_LABEL,$CUR_BAL,$SUM_REPORTED,首末余额之差=${SPEND}元"
   } > "$OUT_LEDGER"
   echo "  已写合并台账：$OUT_LEDGER（$(wc -l < "$OUT_LEDGER") 行）"
 fi
@@ -215,6 +243,22 @@ for i in "${!BATCH_NAMES[@]}"; do
   NPROP=$(find "$d" -name application.properties -type f 2>/dev/null | wc -l)
   VALS=$(find "$d" -name application.properties -type f -exec grep -h '^config.max-fuzz-time=' {} + 2>/dev/null \
          | sed 's/^config.max-fuzz-time=//' | sort -un | tr '\n' ' ')
+  # ⚠️ 空集必须 fail-closed。`for v in $VALS` 在 VALS 为空时零次循环 → BAD=0 → 会打印
+  #    「全部 ≥60000」并判 PASS——那是对**空集**说的达标。本项目的常态是「跑后即删」
+  #    （clean_run_dir.sh、§6 R5 明写「删 11 月 runs/」），所以证据消失是会发生的事，
+  #    不是假想。同一脚本的 stale-jar 判据对空集是响亮失败的（NDIST=0 ≠ 1），
+  #    两个判据语义必须一致。
+  if [ "${NPROP:-0}" -eq 0 ]; then
+    WARNB=$((WARNB+1))
+    echo "  ❌ $n: 目录里**一份 application.properties 都没有**（$d）——无从判定预算，按未达标处理"
+    note "  $n 的 rep 级配置记录缺失，无法核验 --fuzz-time；这不是「没有告警」，是「没有证据」。"
+    continue
+  fi
+  if [ -z "${VALS// /}" ]; then
+    WARNB=$((WARNB+1))
+    echo "  ❌ $n: $NPROP 份 properties 里没有一个 config.max-fuzz-time 键——按未达标处理"
+    continue
+  fi
   if [ "${BATCH_SKIPFUZZ[$i]}" -eq 1 ]; then
     echo "  ⏭  $n: $NPROP 份 properties，max-fuzz-time = ${VALS:-<无>}，但全程 --skip-fuzz → 告警守卫短路，结构上不可能触发"
     note "  $n 的配置值 ${VALS:-?} ms 低于 60 s 阈值，因 --skip-fuzz（SKIP_FUZZ=1）不进入 fuzz 路径而**不触发告警**；"
@@ -230,14 +274,17 @@ for i in "${!BATCH_NAMES[@]}"; do
   fi
 done
 # 交叉核验：外层批次日志里的告警字符串计数必须全为 0
-LOGHITS=0
+LOGHITS=0; LOGN=0; LOGMISS=0
 for lg in runs/b1-skipfuzz.log runs/b2-screen-r1.log runs/b2-chain.log runs/b2-pilot.log \
           runs/b3-deep.log runs/b3-budget.log experiments/dec-feedback/batch.log; do
-  [ -f "$lg" ] || continue
+  if [ ! -f "$lg" ]; then LOGMISS=$((LOGMISS+1)); continue; fi
+  LOGN=$((LOGN+1))
   c=$(grep -c 'WARNING: --fuzz-time' "$lg" 2>/dev/null || true)
   LOGHITS=$((LOGHITS + ${c:-0}))
 done
-echo "  交叉核验：7 个外层批次日志里 'WARNING: --fuzz-time' 命中合计 $LOGHITS"
+# 打印实际核到的份数，而不是写死「7 个」——日志被清掉之后，「7 个日志命中 0」会变成空集上的断言
+echo "  交叉核验：$LOGN 个外层批次日志里 'WARNING: --fuzz-time' 命中合计 $LOGHITS（缺失 $LOGMISS 个）"
+[ "$LOGN" -gt 0 ] || note "  一个外层批次日志都找不到，交叉核验实际上没有发生"
 [ "$LOGHITS" -eq 0 ] || { WARNB=$((WARNB+1)); echo "  ❌ 批次日志里出现了告警"; }
 if [ "$WARNB" -eq 0 ]; then echo "FUZZ_TIME_WARNING_BATCHES=0 VERDICT=PASS"; else echo "FUZZ_TIME_WARNING_BATCHES=$WARNB VERDICT=FAIL"; OVERALL=1; fi
 

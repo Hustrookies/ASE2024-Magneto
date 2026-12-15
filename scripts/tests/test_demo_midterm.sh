@@ -202,7 +202,14 @@ CSV
 done
 RC=$(bash "$D" --render-table "$FX" >"$WORK/tbl" 2>"$WORK/tblerr"; echo $?)
 check "--render-table 退出码 0" "$RC" "0"
-has "$WORK/tbl" '\b4\b' "表里出现 off 臂的 LLM 请求数 4（来自 summary.json，不是 steps.csv 的 999）"
+# ⚠️ 必须**按行取单元格**再断言。第一版写的是全文 grep '\b4\b'，而 `\b4\b` 会命中
+#    耗时行 `16.4` 里的那个 4（`.` 是非词字符，词边界成立）——把两臂 llm_calls 改成 7 或 0，
+#    该断言照样 PASS。这是本项目第 15 次「断言空过」，且发生在**专门为防空过而写的那条测试里**。
+llm_row() { grep -E '^LLM 真实请求数' "$1" | head -1; }
+# 取该行的第 2、3 个字段（off / full 两臂的值），按空白切
+llm_cell() { llm_row "$1" | awk -v c="$2" '{n=0; for(i=1;i<=NF;i++){ if($i ~ /^[0-9—]+$/){n++; if(n==c){print $i; exit}} } }'; }
+check "off 臂 LLM 单元格 == 4（来自 summary.json）" "$(llm_cell "$WORK/tbl" 1)" "4"
+check "full 臂 LLM 单元格 == 1（来自 summary.json）" "$(llm_cell "$WORK/tbl" 2)" "1"
 absent "$WORK/tbl" '999' "  且没有出现 steps.csv 里那个矛盾值 999（证明没有对 steps.csv 求和）"
 has "$WORK/tbl" '49\.6|49570' "表里出现 off 臂静态分析耗时（49.6 s）"
 has "$WORK/tbl" '16\.4|16440' "表里出现 off 臂 fuzz 耗时（16.4 s）"
@@ -277,6 +284,73 @@ absent "$WORK/tbl2" '更快|提升|优于|更好|降低' "  且没有把这次�
 TLB=$(grep -A4 -E '^→ 总耗时' "$WORK/tbl2")
 hasin '单次|方差' "  且耗时警示块同样带着单次运行警示" "$TLB"
 has "$WORK/tbl2" '持平' "  最深成功步 1→1 仍如实写持平"
+
+echo "== T-D23—T-D26: 主路径（用 --runner 注入桩，不启动 JVM）=="
+# 为什么需要 --runner：主路径的「渲染失败 / 超预算 / 单臂失败」三条分支，用真 jar 各要 1—2 分钟
+# 且要真调 LLM，测不起也测不稳。注入一个桩 runner 之后，这四条分支都能在 1 秒内跑到。
+# 桩只做两件事：按 --mode 造出 <out>/<mode>/summary.json，然后以指定码退出。
+mkstub() {  # $1=桩路径 $2=退出码 $3=写不写 summary（yes/no） $4=sleep 秒
+  cat > "$1" <<STUB
+#!/usr/bin/env bash
+mode=""; out=""
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --mode) mode="\$2"; shift 2 ;;
+    --out)  out="\$2";  shift 2 ;;
+    *) shift ;;
+  esac
+done
+sleep ${4:-0}
+mkdir -p "\$out/\$mode"
+if [ "${3:-yes}" = "yes" ]; then
+  cat > "\$out/\$mode/summary.json" <<'JS'
+{"per_rep":[{"rep":1,"exit_status":0,"llm_calls":1,"analysis_time_ms":1000,"fuzz_time_ms":500,"total_time_ms":1500,"total_success_step":1}]}
+JS
+fi
+exit ${2:-0}
+STUB
+  chmod +x "$1"
+}
+
+STUB_OK="$WORK/stub-ok.sh";     mkstub "$STUB_OK" 0 yes 0
+STUB_NOSUM="$WORK/stub-nos.sh"; mkstub "$STUB_NOSUM" 0 no 0
+STUB_FAIL="$WORK/stub-fail.sh"; mkstub "$STUB_FAIL" 1 yes 0
+STUB_SLOW="$WORK/stub-slow.sh"; mkstub "$STUB_SLOW" 0 yes 2
+
+# T-D23: 正常主路径 → 打出对照表 + VERDICT=PASS
+RC=$(bash "$D" --runner "$STUB_OK" --workdir "$WORK/w23" --keep >"$WORK/o23" 2>&1; echo $?)
+check "T-D23 桩 runner 正常时退出码 0" "$RC" "0"
+has "$WORK/o23" 'VERDICT=PASS'      "T-D23 打印 VERDICT=PASS"
+has "$WORK/o23" 'LLM 真实请求数'    "T-D23 真的渲染出了对照表"
+
+# T-D24（Important 2）: runner 成功但没产出 summary.json → render_table 失败。
+# 修复前：render_table 的退出码被丢弃，脚本照样打印 VERDICT=PASS 并 exit 0。
+RC=$(bash "$D" --runner "$STUB_NOSUM" --workdir "$WORK/w24" --keep >"$WORK/o24" 2>&1; echo $?)
+if [ "$RC" -ne 0 ]; then ok "T-D24 对照表渲染失败 → 非零退出（rc=$RC）"; else bad "T-D24 对照表渲染失败 → 非零退出（实际 rc=0）"; fi
+absent "$WORK/o24" 'VERDICT=PASS' "T-D24 且**不得**打印 VERDICT=PASS（渲染失败就不是 PASS）"
+has "$WORK/o24" 'VERDICT=FAIL'    "T-D24 打印 VERDICT=FAIL"
+
+# T-D25（Important 3）: 某一臂失败时，脚本让你去看 <workdir>/<arm>.console.log，
+# 修复前 EXIT trap 会把整个 workdir 删掉——被指向的那份日志由同一次执行销毁。
+RC=$(bash "$D" --runner "$STUB_FAIL" --workdir "$WORK/w25" >"$WORK/o25" 2>&1; echo $?)
+if [ "$RC" -ne 0 ]; then ok "T-D25 单臂失败 → 非零退出（rc=$RC）"; else bad "T-D25 单臂失败 → 非零退出（实际 rc=0）"; fi
+absent "$WORK/o25" 'VERDICT=PASS' "T-D25 且不得打印 VERDICT=PASS"
+if grep -q 'console\.log' "$WORK/o25" 2>/dev/null; then
+  LOGPATH=$(grep -oE '[^ ]*\.console\.log' "$WORK/o25" | head -1)
+  if [ -n "$LOGPATH" ] && [ -f "$LOGPATH" ]; then
+    ok "T-D25 失败时脚本指向的 console.log **确实还在**（$LOGPATH）"
+  else
+    bad "T-D25 失败时脚本指向的 console.log 确实还在（指向 [$LOGPATH]，文件不存在）"
+  fi
+else
+  bad "T-D25 失败时给出了 console.log 的路径"
+fi
+
+# T-D26（Review Focus 2）: 超预算必须由脚本自己判 FAIL，而不是靠人掐表
+RC=$(bash "$D" --runner "$STUB_SLOW" --workdir "$WORK/w26" --budget 1 --keep >"$WORK/o26" 2>&1; echo $?)
+if [ "$RC" -ne 0 ]; then ok "T-D26 超预算 → 非零退出（rc=$RC）"; else bad "T-D26 超预算 → 非零退出（实际 rc=0）"; fi
+has "$WORK/o26" 'VERDICT=FAIL'    "T-D26 打印 VERDICT=FAIL"
+absent "$WORK/o26" 'VERDICT=PASS' "T-D26 且不打印 VERDICT=PASS"
 
 echo
 echo "通过 $PASS / 失败 $FAIL"

@@ -26,6 +26,11 @@ bash scripts/demo_midterm.sh
 
 ## 2. 开头（前置检查与将要执行的命令）
 
+> 下面这段转录来自 12/16 的第三次真跑，那次带了 `--keep`（为了保留产物以便核对），
+> 所以末尾多一行「`--keep` 已指定：产物将保留，不删除」。**按 §1 的命令（不带 `--keep`）跑，
+> 这一行会换成「跑后即删：clean_run_dir.sh 压缩日志并删 .dummy，然后整目录删除 / 已删除 …」。**
+> 其余内容逐字相同。
+
 ```text
  中期检查 demo：约束投影 off vs full
 ════════════════════════════════════════════════════════════
@@ -119,7 +124,7 @@ VERDICT=PASS
   的空表冒充成功。
 - **时长**：约 2 分半（三次实测 126 / 132 / 134 s）。脚本自计时并打印 `VERDICT=PASS|FAIL`，
   超过 `--budget`（默认 300 s）判 FAIL 并以退出码 1 结束——「≤5 min」由脚本自己发现，不靠人掐表。
-- **花费**：约 0.005 元/次（off 臂 1 次请求、full 臂 0 次）。
+- **花费**：约 **0.001 元/次**（off 臂 1 次真实请求、full 臂 0 次）。单价依据：B2 批次 ¥0.18 / 176 次请求、D3 批次 ¥0.77 / 746 次请求，均约 ¥0.001/次（见 `experiments/dec-screen/cost-ledger.csv` 与 `experiments/dec-deep/RESULTS.md` §1）。
 - **磁盘**：中间产物约 129 MB（大头是每 rep 复制一份的 `.dummy/rt.jar`）。默认跑完调
   `scripts/clean_run_dir.sh` 压缩日志并删 `.dummy`，再整目录删除；加 `--keep` 才保留。
 - **jar**：用 B4 的冻结副本 `runs/b4-feedback/frozen-current.jar`，**不重新构建**。脚本会校验 sha256，
