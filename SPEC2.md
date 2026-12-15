@@ -6,11 +6,19 @@
 >
 > 工程：`ASE2024-Magneto/Magneto`（Java 8 + Soot 4.5.0 + Spring Boot 2.7.17）
 >
-> 状态：**未开始**（B0—B5 待执行）。本 SPEC 由 12/7 的计划评审与实测勘察产出，代码地图中的行号均已核对。
+> 状态：**B0—B5 全部执行完毕**（12/8—12/16）。52 条验收标准中 **50 条已勾**，
+> **2 条经核实未达标、按原样留空未追认**：B2 第 3 条（成功 rep 102/108 < 103，L307）与
+> B3 第 1 条（`git log -1 -- PREREG.md` 的时间戳晚于首个 rep 约 49.4 h，L334）；两条的处置与理由都写在该条注解内。
+> 本 SPEC 由 12/7 的计划评审与实测勘察产出；代码地图中的行号在 12/16 复核时发现**一处已漂移**
+> （`run_projection_experiment.sh` 的短预算告警从 L90—91 移到 L176—179），已就地订正而非改原句。
 >
-> 验收证据（待产出，路径预留）：`dataset/`（B1）、`experiments/dec-screen/`（B2）、
+> 验收证据（**均已产出**）：`dataset/`（B1）、`experiments/dec-screen/`（B2）、
 > `experiments/dec-deep/`（B3，含 **PREREG.md**）、`experiments/dec-budget/`（B3）、
-> `experiments/dec-feedback/`（B4）、`runs/README.md`（B0）、`../dec26/中期进度报告.md`（B5）
+> `experiments/dec-feedback/` 与 `experiments/dec-feedback-snapshot/`（B4）、`runs/README.md`（B0）、
+> `../dec26/中期进度报告.md`、`../dec26/P2验收自查.md`、`../dec26/1月任务清单草稿.md`、
+> `docs/论文第2章-相关工作.md`、`docs/stage-B-summary.md`、`scripts/demo_midterm.sh`（B5）。
+> 六条 B5 标准由 `scripts/tests/test_b5_acceptance.sh` 机械核验（137 项断言），四个全月总账数字由
+> `scripts/monthly_ledger.sh` 从一手文件算出。
 
 ---
 
@@ -56,7 +64,7 @@
 | 埋点落盘 | `staticanalysis/projection/ProjectionStepLog.java`：`TRUNCATED_THIS_RUN` 守卫 L26—39、`append()` L41—51（`catch(Throwable)` 吞异常仅打 warn） | B0 已核实守卫有效；`append` 静默失败的风险由 B0-a 的回退硬化在**消费端**兜住 |
 | 埋点记录 | `staticanalysis/projection/StepRecord.java` L16—48（12 字段） | B4 需扩 `feedback_*` 字段 |
 | 投影配置开关 | `config/ConfigProperty.java` L34—83（`projection-mode` / `-skip-llm-for-passthrough` / `-grade-fuzz-budget` / `-inject-constraints`） | B4 新增 `feedback-*` 开关，沿用同一模式（**默认关闭**） |
-| 实验脚本 | `scripts/run_projection_experiment.sh`：`FUZZ_TIME` 默认 **L35 = 20000**、短预算告警 **L90—91**、`-output` L129、`--jar` 选项、`--skip-fuzz` | B2/B3 **必须显式传 `--fuzz-time 60000`**；`--jar` 是 B0 jar 冻结副本的挂载点 |
+| 实验脚本 | `scripts/run_projection_experiment.sh`：`FUZZ_TIME` 默认 **L35 = 20000**、短预算告警 **L90—91**（**订正**：12/16 实测已漂移到 **L176—179**，条件是 `SKIP_FUZZ=0 && FUZZ_TIME<60000`）、`-output` L129、`--jar` 选项、`--skip-fuzz` | B2/B3 **必须显式传 `--fuzz-time 60000`**；`--jar` 是 B0 jar 冻结副本的挂载点 |
 | 聚合脚本 | `scripts/aggregate_projection_results.py`：`run.log` 为权威源 L85—99、**jsonl 静默回退 L101—111**、`log_gpt_answers` L132—139、`step rows` 打印 L249 | B0-a 把 L101—111 的回退改为默认硬失败；B0（D6-b）需让它能读 `run.log.gz` |
 | 模式对比 | `scripts/compare_modes.py` | B2/B3 沿用；11 月已修过"凭证检查放过 off 臂导致伪造 PASS"的缺陷 |
 | **数据集语料** | `Evaluation_Data/ours-evaluate/<客户端>/<漏洞>/result.json`（84 份）；`vesta-evaluate`、`mimicry-evaluate` 为 **`<漏洞>/<客户端>/`反向布局**（各 84 份，三方交集 = 84） | B1 的输入。**布局方向相反 + 客户端路径可多级**，必须按各自方向归一化 |
@@ -377,7 +385,7 @@ feedback_category    string    末次诊断的失败类别（未触发则 null�
 - [x] 独立计数：一次 k=3 运行后 `llm-calls.txt` 与 `feedback-llm-calls.txt` 都存在且后者 >0；两者**无重复计数** —— 两者都存在、后者 = **3** > 0；**无重复计数由数据判定而非读代码**：四次运行的 `llm-calls + feedback-llm-calls` 全部等于该 rep `steps.csv` 的 `llm_calls` 之和（A 1+0=1、B 1+0=1、B′ 1+0=1、C 1+3=4，**全部 MATCH**），且 C 臂 `run.log` 里 `the gpt answer` 恰出现 4 次、`feedback-cache-hits` 为 `0/0`
 - [x] 消融：配对成功率**不劣化（全 PASS）**；报告①触发次数②"从失败到成功"翻转次数③剔除反馈调用后的两臂 LLM 对比 —— 30/30 rep `ok`、0 timeout / 0 oom、全批单一 jar sha256、0 短预算告警；三态判定为 **`不劣化`**；①**14** 次触发 ②**4** 次翻转 ③剔除反馈调用后 fb-k0 均值 **1.27**(sd 0.46) vs fb-k3 **1.40**(sd 0.51)，fb-k3 另有反馈调用均值 **2.33**。⚠️ **必须连带披露**：30 条链的 `walked` **全为 0**（两臂走通比例都是 0.00），走通判据在本批数据上**失去判别力**，「不劣化」完全由次判据 `success_step` 深度均值支撑（三案例全部上升：1.60→2.00、0.80→1.00、1.00→1.20；fb-k0 有 2 个 rep 停在 `ss=0`，fb-k3 一个都没有）。**这不是"反馈提升了漏洞触发率"的证据**，详见 RESULTS.md §5/§7
 - [x] **措辞约束**：触发=0 → 只能写"**机制未生效**"；翻转=0 且触发>0 → 才可写"阴性" —— 由 `feedback_analysis.py` 的 `verdict()` **单点**实现，三态互斥；本批 `triggers=14>0` 且 `flips=4>0`，故走第三态「翻转 4/14 次」，两句禁用措辞均不适用且结构上不可能同时输出。`test_feedback_analysis.sh` 组 1 用三组 fixture 分别钉住三态并断言判定行不含另外两态的措辞（负向断言用 `vnohas` 限定在判定行，避免免责句自触发——B3 第五次空过事故的形态，本阶段又在 `verdict()` 初稿和核验脚本里各复发一次，均已修）
-- [x] 新增单测合计 **≥34 个**，`mvn -pl magneto-engine test` 全量绿（在净窗口内跑）—— `git diff fd6614dd..HEAD -- '*/src/test/*'` 新增 `@Test` **104** 个（要求 ≥34）；12/15 在批次结束后的净窗口内跑：**262 tests / 0 failures / 0 errors / BUILD SUCCESS**（B4 前为 158）；最终评审的修复轮又加 9 个测试，复跑为 **271 tests / 0 failures / 0 errors / BUILD SUCCESS**。两次 `mvn test` 均未重建 jar（sha256 始终为 `fd3dfa0f…`）。bash 侧 `scripts/tests/run_all.sh` **22 个测试文件 / 0 失败**
+- [x] 新增单测合计 **≥34 个**，`mvn -pl magneto-engine test` 全量绿（在净窗口内跑）—— `git diff fd6614dd..HEAD -- '*/src/test/*'` 新增 `@Test` **104** 个（要求 ≥34）；12/15 在批次结束后的净窗口内跑：**262 tests / 0 failures / 0 errors / BUILD SUCCESS**（B4 前为 158）；最终评审的修复轮又加 9 个测试，复跑为 **271 tests / 0 failures / 0 errors / BUILD SUCCESS**。两次 `mvn test` 均未重建 jar（sha256 始终为 `fd3dfa0f…`）。bash 侧 `scripts/tests/run_all.sh` **22 个测试文件 / 0 失败**（**订正**：实为 **23** 个——第 23 个 `test_b4_acceptance.sh` 由 `a4cfd2f1` 与这句注解同一提交新增；B5 收尾时为 **26** 个 / 0 失败）
 
 ### B5 中期材料与收尾（12/23—12/31）｜对应计划 D7 + D8 + D9
 
@@ -387,12 +395,12 @@ feedback_category    string    末次诊断的失败类别（未触发则 null�
 3. 12/26—12/31：补跑异常轮次、第 2 章定稿、P2 逐项自查、1 月计划草案。
 
 **验收标准：**
-- [ ] `../dec26/中期进度报告.md`：对照 P1（5 项）+ P2（4 项）**逐项**标注 完成/部分/未做，每项附证据路径；未做项写明原因 + 1 月安排；含三项基线调整说明与评审修订摘要
-- [ ] `scripts/demo_midterm.sh`：一条命令复现 validator 案例 off vs full 对照，**≤5 min 跑完**，附预期输出片段
-- [ ] `docs/论文第2章-相关工作.md`：2.1—2.3 节 ≥2000 字、引用 ≥12 篇；全章 **≥3000 字（底线）/ ≥4000 字（达成）**；**2.2 节含三方数据集口径差异说明**；2.6 小结列出**三个 gap** 并与三个创新点一一对应；KaTeX 校验 0 失败
-- [ ] `../dec26/P2验收自查.md`：P2 四项逐条 达成/部分/未达成 + 证据路径 + 与调整后口径的差异说明
-- [ ] `../dec26/1月任务清单草稿.md`：含 §1 非目标全部顺延项，每项标预估工作量与依赖
-- [ ] 全月总账：LLM 花费 ≤¥6（含反馈调用）、磁盘峰值 <9 GB、无 stale jar 批次、无 `--fuzz-time` 告警批次
+- [x] `../dec26/中期进度报告.md`：对照 P1（5 项）+ P2（4 项）**逐项**标注 完成/部分/未做，每项附证据路径；未做项写明原因 + 1 月安排；含三项基线调整说明与评审修订摘要 —— 11269 字（`scripts/count_words.py` 口径）；判定为 **1.1 部分(2/4) / 1.2 部分 / 1.3 部分 / 1.4 完成(口径调整) / 1.5 完成 / 2.1 达成 / 2.2 部分 / 2.3 部分 / 2.4 达成**；**50 条证据路径经 `scripts/tests/test_b5_acceptance.sh` 逐个 `[ -e ]` 核验存在**；§3 三项基线调整（含决定一的代价复盘）、§4 评审修订摘要（7C+11I+9M）、§5 用 10 条列出全部阴性/不确定/未达成结果（含 B2 第 3 条与 B3 第 1 条两条**至今未勾**的标准、以及 P1-1.1 的**上下文敏感分数悬空项**——既未实现也不在 §七 顺延表里）
+- [x] `scripts/demo_midterm.sh`：一条命令复现 validator 案例 off vs full 对照，**≤5 min 跑完**，附预期输出片段 —— 案例 `commons-validator__CVE-2019-10086`（`build_status=ok`/`chain_stability=stable`，阶段 A 实测断点率 71%）；三次真跑 **126 / 132 / 134 s**，脚本**自计时并打印 `VERDICT=PASS`**（超 `--budget`（默认 300 s）则 FAIL + 退出码 1，「≤5 min」由脚本自己发现而非人掐表）；默认 `--fuzz-time 60000` 与全月五个批次一致、**未触发**短预算告警，计划预留的「降到 40000」降级规则**未触发**；预期输出片段 `docs/demo-midterm-expected.md` **从真实运行转录**（非手写样例）；行为由 `scripts/tests/test_demo_midterm.sh` 的 **105 项断言**守着（含 dry-run 两臂命令构造、无凭证时响亮失败、jar sha 校验、对照表数据源、耗时方差警示）。⚠️ 三次真跑中机制类指标全稳定（LLM 请求 **1→0**、最深成功步 **1→1**、投影 28 步/20 断点），但**总耗时方向翻转**（−21% → +20% → +8%，全仓无 RNG 播种），渲染器已把方差警示印在耗时行后面并指明权威口径是 B3 的 300 轮批次
+- [x] `docs/论文第2章-相关工作.md`：2.1—2.3 节 ≥2000 字、引用 ≥12 篇；全章 **≥3000 字（底线）/ ≥4000 字（达成）**；**2.2 节含三方数据集口径差异说明**；2.6 小结列出**三个 gap** 并与三个创新点一一对应；KaTeX 校验 0 失败 —— 全章 **7195 字**（超「达成」线 4000）、2.1—2.3 合计 **4085 字**、参考文献 **21 条**（13 条元数据完整）、六节齐全、2.1—2.5 每节末有「与本文的关系」、KaTeX **公式 0 / 失败 0 / 落单 `$` 0**；2.2 节写清三方布局方向相反（`ours-evaluate/<客户端>/<漏洞>/` vs `vesta-evaluate`、`mimicry-evaluate` 的 `<漏洞>/<客户端>/`）、客户端路径可多级、交集 = 84 对（**49 客户端 × 32 漏洞**）与「本文未独立复现」的分级口径；2.6 的三个 gap 与创新点一/二/三逐条对应，并如实标注**创新点二只落地了第一层**。字数口径由 `scripts/count_words.py` 固定（CJK 字符 + 拉丁词，不含标点/代码块/参考文献/链接 URL，**偏保守方向**），由 `scripts/tests/test_count_words.sh` 用**手算** fixture 钉住（25 项）。⚠️ **8 条参考文献的作者字段仍为「作者信息未获取」**，已在章末「参考文献完整性说明」逐条列明并给出 1 月补齐计划；查证过程中发现调研汇总里 FIKA 与 LiveFuzz 的**标题本身就不准确**，本章一律以查证后的标题为准
+- [x] `../dec26/P2验收自查.md`：P2 四项逐条 达成/部分/未达成 + 证据路径 + 与调整后口径的差异说明 —— 四项各含「原文验收标志 / 判定 / 12 月实际交付 / 证据 / 与调整后口径的差异说明」，**26 条证据路径全部核验存在**；判定维持 12/7 §附 的原判 **2.1 达成 / 2.2 部分 / 2.3 部分 / 2.4 达成**，验收脚本用区间限定把 2.2、2.3 的判定文本断言为「部分」，防止后续修订把它们悄悄上调为「达成」；本表是 P2 判定的**权威**版本，中期报告 §2 只给一行判定并指回本表
+- [x] `../dec26/1月任务清单草稿.md`：含 §1 非目标全部顺延项，每项标预估工作量与依赖 —— **29 项**（§七 16 项 + §1 的 11 条非目标去重 + **执行期新增 12 项**），六列表格（项 / 来源 / 预估工作量 / 依赖 / 优先级），33 条带工作量估算；执行期新增项含**测量端点重构**、RNG 播种、预注册修正案落盘约定（独立 `AMENDMENTS.md`）、`groundtruth/*/pom.xml` 并行化前隔离、上下文敏感分数悬空项、合并台账 `cost-ledger`、B4 的 7 条与 B0 的 4 条 deferred minors；§2 与 P3 五项逐条对接并指出 **P3-3.1「每漏洞多次运行取最优」与本文统计口径冲突**（破坏 rep 独立性、与真配对方向相反），标为需与导师确认；§3 给出四周排期与砍单顺序，明写 **#1 测量端点重构与 #2 RNG 播种不可砍**
+- [x] 全月总账：LLM 花费 ≤¥6（含反馈调用）、磁盘峰值 <9 GB、无 stale jar 批次、无 `--fuzz-time` 告警批次 —— 四个数字由 `scripts/monthly_ledger.sh` **从一手文件算出**（台账余额读数 / rep 级 `jar-sha256.txt` / rep 级 `application.properties` / `du`），**不读任何 .md 里已写好的数字**；实测 `LLM_SPEND_YUAN=1.04 PASS`（余额 9.44→8.40，与逐批报告值合计 ¥1.04 **一致**，两口径互为交叉核验）、`DISK_PEAK_GB=1.53 PASS`、`STALE_JAR_BATCHES=0 PASS`（五批各自 distinct sha = 1 且等于 MANIFEST；B1/B2/D3/D4 共用 `a984d49f…`、B4 用 `fd3dfa0f…`）、`FUZZ_TIME_WARNING_BATCHES=0 PASS`、`OVERALL=PASS`。⚠️ **两项裁定必须连带读**：①**磁盘「峰值」是一处测量缺口**——全月无连续监控、各文档也无任何 `df -h` 记录在案，1.53 GB 是「跑后即删之后的残留量」即峰值的**下界**，上界无法追溯（可确定的是从未接近 9 GB，否则 §6 R5 会留下清理记录，而 R5 全月未触发）；②**B1 批次的 `max-fuzz-time` 配置值是 20000**（低于 60 s 阈值），但告警的实际条件（**L176—179**，非本文 L59/L445 所记的 L90—91）是 `SKIP_FUZZ=0 && FUZZ_TIME<60000`，B1 全程 `--skip-fuzz` 使守卫短路、**结构上不可能触发告警**，故裁定不计入告警批次，但脚本每次运行都打印这条 NOTE（此前无任何文档单独披露过，不披露会被读成漏检）。顺带补上了 §7 第 3 项承诺、却因 `batch_runner.sh` 只写各 workdir 而**从未存在**的合并台账 `experiments/cost-ledger.csv`
 
 ---
 
@@ -442,7 +450,7 @@ feedback_category    string    末次诊断的失败类别（未触发则 null�
 
 ### 5.4 为什么统一 60 s 而不是沿用 11 月的 20—40 s
 
-`scripts/run_projection_experiment.sh` L90—91 自带告警：
+`scripts/run_projection_experiment.sh` L90—91（**订正**：12/16 实测已漂移到 **L176—179**）自带告警：
 "短预算下断点步骤的成败接近抛硬币，成功率差异不具判别力"。
 11 月的 p≈0.55 有两种解释：注入真的无效，**或预算太低导致每步成败本身是噪声**。
 在同一个被工具自己判定为无判别力的预算上把轮数从 5 加到 20，只能缩小噪声的置信区间，
@@ -473,7 +481,8 @@ feedback_category    string    末次诊断的失败类别（未触发则 null�
 
 1. **数据集**：`dataset/dataset_v1.csv`（84 行 × 19 列）、`dataset/chain_signatures.json`、`dataset/screen18.txt`、`dataset/deep5.txt`、`dataset/excluded.md`、`dataset/README.md`（含三方口径披露）；
 2. **脚本**：`scripts/build_dataset_v1.py`、`scripts/validate_dataset.py`、`scripts/chain_signature.py`、`scripts/clean_run_dir.sh`、`scripts/batch_runner.sh`、`scripts/cmh_analysis.py`、`scripts/demo_midterm.sh`、`scripts/validate-katex.js` + `scripts/package.json`；改造 `aggregate_projection_results.py`（gzip 支持 + 回退硬失败）；
-3. **实验产物**：`experiments/dec-screen/`、`experiments/dec-deep/`（含 **PREREG.md** + RESULTS.md）、`experiments/dec-budget/`、`experiments/dec-feedback/`、`experiments/cost-ledger.csv`；
+3. **实验产物**：`experiments/dec-screen/`、`experiments/dec-deep/`（含 **PREREG.md** + RESULTS.md）、`experiments/dec-budget/`、`experiments/dec-feedback/`、`experiments/cost-ledger.csv`（**订正**：该合并台账在 B0—B4 期间**从未存在**——`batch_runner.sh` 只把 `cost-ledger.csv` 写进各 workdir；已由 B5 的 `scripts/monthly_ledger.sh` 补生成，7 行 = 表头 + 5 批次 + TOTAL。另清单未列而实际产出的还有 `experiments/dec-feedback-snapshot/`，即 B4 验收第 5 条的四次 prompt 快照对照）；
 4. **代码**：`com.magneto.feedback` 新包（6 个类）+ `StepFuzzRunner` 定长重试接入 + `StepRecord` 3 个新字段 + `ConfigProperty` 4 个新开关 + 独立 LLM 计数与触发计数；**≥34 个新单测**；
+   > **订正（12/16 实测）**：`com.magneto.feedback` 实为 **12 个类**而非 6 个——多出的 `AttemptOutcome` / `FeedbackGate` / `FeedbackRetryLoop` / `FeedbackState` / `FeedbackTriggerLog` / `FuzzAttempt` 是为绕开 `GPTSolver:26` / `GlobalConfiguration:10` / `StepFuzzRunner:62` 的 `static final … = SpringUtil.getBean(…)` 静态初始化陷阱而抽出的可测边界（B4 最终评审的评价：「我不会抽得更多」）。其余三项与承诺一致：`StepRecord` 恰 3 个新字段、`ConfigProperty` 恰 4 个新开关、B4 新增 `@Test` **104 个**（要求 ≥34）。
 5. **文档**：`runs/README.md`（旧产物有损警示）、`../dec26/中期进度报告.md`、`../dec26/P2验收自查.md`、`../dec26/1月任务清单草稿.md`、`docs/论文第2章-相关工作.md`、`../docs/论文章节草稿-约束投影.md` §6 回填（含选择偏倚段落）；
 6. **阶段 B 总结**：`docs/stage-B-summary.md`（进周报，作为 12/31 汇报与中期检查的达成证据），须包含**如实记录的阴性/不确定结果**与**未达成项**。
