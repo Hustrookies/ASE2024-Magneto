@@ -143,3 +143,10 @@ experiments/dec-feedback*/**/output/gpt-cache.json
 experiments/dec-feedback*/**/output/dependency-chain.json
 # batch_runner 的批次日志（被 *.log 挡住），是 30 rep 的时间线与收尾校验记录
 !experiments/dec-feedback/batch.log
+
+# 跑批日志（gzip 后仍 >1 MB/份）一律不入库。`runs/` 整层上面已经忽略，这里补的是
+# `experiments/` 下的那一批：12 月遗留 34 份、合计 56 MB，此前只是 `??` 未跟踪状态，
+# 一次 `git add -A` 就会全部进库（B4 已经因 `output/` 的反向排除吃过一次静默入库的亏，
+# 这次是反方向：该挡的没挡住）。结论性证据是聚合后的 steps.csv / summary.json /
+# projection-steps.jsonl 与各批次的 RESULTS.md / INDEX.md，都已入库。
+experiments/**/run.log.gz
