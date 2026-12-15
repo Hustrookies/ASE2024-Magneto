@@ -276,9 +276,84 @@ else
   f "1 月清单不存在，其余各项均无从判定"
 fi
 
-echo "════ 验收第 6 条：全月总账 ════"
-# （Task 6 填充）
-n "尚未填充（Task 6）"
+echo "════ 验收第 6 条：全月总账（LLM ≤¥6 / 磁盘峰值 <9 GB / 无 stale jar / 无 --fuzz-time 告警）════"
+ML="scripts/monthly_ledger.sh"
+SUMMARY="docs/stage-B-summary.md"
+LEDGER_CSV="experiments/cost-ledger.csv"
+[ -f "$ML" ] && p "monthly_ledger.sh 已入库" || f "monthly_ledger.sh 已入库"
+[ -x "$ML" ] && p "monthly_ledger.sh 可执行" || f "monthly_ledger.sh 可执行"
+
+if [ -f "$ML" ]; then
+  # 余额查询要么真查、要么显式注入；**不得**在查不到时把花费当成 0。
+  # 有凭证就真查（这才是那个数字），没有就用台账里最后一次读数注入并记 NOTE 披露。
+  if [ -n "${MAGNETO_GPT_TOKEN:-}" ]; then
+    BASH_ML=(bash "$ML")
+    p "有 MAGNETO_GPT_TOKEN：monthly_ledger.sh 现场查询真实余额"
+  else
+    LASTBAL=$(awk -F, 'NR>1 && $3 ~ /^[0-9.]+$/{b=$3} END{print b}' experiments/dec-feedback/cost-ledger.csv 2>/dev/null)
+    LASTBAL=${LASTBAL:-8.40}
+    BASH_ML=(bash "$ML" --balance-cmd "echo $LASTBAL")
+    n "无 MAGNETO_GPT_TOKEN：用台账末次读数 $LASTBAL 注入（这一项不是现场查询，已披露）"
+  fi
+  "${BASH_ML[@]}" >"$REPO_ROOT/.b5-ml.out" 2>"$REPO_ROOT/.b5-ml.err"
+  MLRC=$?
+  eq "$MLRC" "0" "monthly_ledger.sh 退出码 0"
+  for k in LLM_SPEND_YUAN DISK_PEAK_GB STALE_JAR_BATCHES FUZZ_TIME_WARNING_BATCHES; do
+    ge "$(grep -c "^$k=" "$REPO_ROOT/.b5-ml.out" 2>/dev/null || true)" 1 "输出了 $k="
+  done
+  eq "$(grep -c 'VERDICT=PASS' "$REPO_ROOT/.b5-ml.out" 2>/dev/null || true)" "4" "四项 VERDICT 全为 PASS"
+  eq "$(grep -oE '^OVERALL=[A-Z]+' "$REPO_ROOT/.b5-ml.out" 2>/dev/null | head -1)" "OVERALL=PASS" "OVERALL=PASS"
+  SPEND=$(grep -oE '^LLM_SPEND_YUAN=[0-9.]+' "$REPO_ROOT/.b5-ml.out" 2>/dev/null | head -1 | cut -d= -f2)
+  DISK=$(grep -oE '^DISK_PEAK_GB=[0-9.]+' "$REPO_ROOT/.b5-ml.out" 2>/dev/null | head -1 | cut -d= -f2)
+  if [ -n "${SPEND:-}" ]; then
+    awk -v v="$SPEND" 'BEGIN{exit !(v<=6)}' && p "LLM 花费 ${SPEND} ≤ ¥6" || f "LLM 花费 ${SPEND} ≤ ¥6"
+  else f "LLM 花费可读（没解析出 LLM_SPEND_YUAN）"; fi
+  if [ -n "${DISK:-}" ]; then
+    awk -v v="$DISK" 'BEGIN{exit !(v<9)}' && p "磁盘占用 ${DISK} GB < 9 GB" || f "磁盘占用 ${DISK} GB < 9 GB"
+  else f "磁盘占用可读（没解析出 DISK_PEAK_GB）"; fi
+  eq "$(grep -oE '^STALE_JAR_BATCHES=[0-9]+' "$REPO_ROOT/.b5-ml.out" 2>/dev/null | head -1 | cut -d= -f2)" "0" "stale jar 批次 = 0"
+  eq "$(grep -oE '^FUZZ_TIME_WARNING_BATCHES=[0-9]+' "$REPO_ROOT/.b5-ml.out" 2>/dev/null | head -1 | cut -d= -f2)" "0" "--fuzz-time 告警批次 = 0"
+  # 两处测量缺口必须**主动披露**，不能只报一个好看的数字
+  ge "$(grep -c 'NOTE=' "$REPO_ROOT/.b5-ml.out" 2>/dev/null || true)" 2 "至少 2 处 NOTE=（磁盘峰值是下界、B1 的 20000 ms 因 --skip-fuzz 不触发告警）"
+  ge "$(grep -ciE '下界|无法追溯|没有.*监控' "$REPO_ROOT/.b5-ml.out" 2>/dev/null || true)" 1 "披露了磁盘峰值只是下界、上界无法追溯"
+  ge "$(grep -c 'skip-fuzz' "$REPO_ROOT/.b5-ml.out" 2>/dev/null || true)" 1 "披露了 B1 的 20000 ms 因 --skip-fuzz 而不触发告警"
+  # 合并台账（SPEC2 §7 承诺却从未存在，由本脚本补生成）
+  [ -s "$LEDGER_CSV" ] && p "$LEDGER_CSV 已生成且非空" || f "$LEDGER_CSV 已生成且非空"
+  ge "$(grep -c '^TOTAL,' "$LEDGER_CSV" 2>/dev/null || true)" 1 "  含 TOTAL 行"
+  ge "$(( $(wc -l < "$LEDGER_CSV" 2>/dev/null || echo 1) - 1 ))" 5 "  含 ≥5 个批次行"
+  git check-ignore -q "$LEDGER_CSV" 2>/dev/null && f "$LEDGER_CSV 没有被 .gitignore 挡住" || p "$LEDGER_CSV 没有被 .gitignore 挡住"
+  # 查不到余额时必须**响亮失败**，不得把花费算成 0
+  bash "$ML" --balance-cmd false >"$REPO_ROOT/.b5-ml2.out" 2>"$REPO_ROOT/.b5-ml2.err"
+  RC2=$?
+  if [ "$RC2" -ne 0 ]; then p "余额查询失败时非零退出（rc=$RC2，不会把花费算成 0）"; else f "余额查询失败时非零退出（实际 rc=0）"; fi
+  ge "$(grep -ciE 'MAGNETO_GPT_TOKEN|余额|balance' "$REPO_ROOT/.b5-ml2.err" 2>/dev/null || true)" 1 "  且 stderr 点名了余额/凭证"
+  eq "$(grep -c '^LLM_SPEND_YUAN=0' "$REPO_ROOT/.b5-ml2.out" 2>/dev/null || true)" "0" "  且没有输出 LLM_SPEND_YUAN=0"
+  rm -f "$REPO_ROOT/.b5-ml.out" "$REPO_ROOT/.b5-ml.err" "$REPO_ROOT/.b5-ml2.out" "$REPO_ROOT/.b5-ml2.err"
+fi
+
+# 阶段 B 总结（SPEC2 §7 第 6 项：须含如实记录的阴性/不确定结果与未达成项）
+[ -s "$SUMMARY" ] && p "stage-B-summary.md 已入库且非空" || f "stage-B-summary.md 已入库且非空"
+if [ -s "$SUMMARY" ]; then
+  ge "$(cnt "$SUMMARY" '^## ')" 6 "≥6 个小节"
+  ge "$(cnt "$SUMMARY" '证据不足')" 1 "如实记录 B3 主判定为「证据不足」"
+  ge "$(cnt "$SUMMARY" '未达成|未做|未达标')" 2 "≥2 处未达成/未做的记录"
+  ge "$(cnt "$SUMMARY" '102/108|102 / 108')" 1 "记录 B2 验收第 3 条未达标（102/108）"
+  ge "$(cnt "$SUMMARY" 'PREREG')" 1 "记录 B3 验收第 1 条的预注册时序问题"
+  ge "$(cnt "$SUMMARY" 'walked|走通')" 1 "披露 B4 的走通判据失去判别力"
+  ge "$(cnt "$SUMMARY" '阴性')" 1 "有「如实记录的阴性/不确定结果」一节"
+  eq "$(cnt "$SUMMARY" '显著优于|显著劣于|显著提升|显著下降')" "0" "不含无检验支撑的方向性措辞"
+  eq "$(cnt "$SUMMARY" '\.pptx')" "0" "不含 PPT 交付声称"
+  eq "$(cnt "$SUMMARY" 'sk-[A-Za-z0-9]')" "0" "不含密钥"
+fi
+# 周报段落（仓库外）
+WEEKLY="$BI_ROOT/开题/2026年周报-朱一丁.md"
+if [ -s "$WEEKLY" ]; then
+  # 周报的日期标题沿用既有文件的转义写法（`## 2026\.12\.7\-2026\.12\.16`），
+  # 所以模式里那个反斜杠是**可选的字面反斜杠**：`\\?` 在 ERE 里是「0 或 1 个 \」。
+  ge "$(cnt "$WEEKLY" '2026\\?\.12')" 1 "周报里已有 12 月段落"
+else
+  f "周报文件可读（$WEEKLY）"
+fi
 
 echo
 echo "════════════════════════════════"

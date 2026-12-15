@@ -1,0 +1,7 @@
+batch,ledger_path,first_at,first_balance,last_at,last_balance,reported_spend_yuan,note
+B1-skipfuzz,(无台账),,,,,0,--skip-fuzz 不调 LLM 故未设烧钱闸门
+B2-screen,runs/b2-screen/cost-ledger.csv,2026-12-09T03:40:41+08:00,9.44,2026-12-09T07:34:35+08:00,9.27,0.18,12条读数
+B3-deep,runs/b3-deep/cost-ledger.csv,2026-12-10T00:44:57+08:00,9.26,2026-12-10T11:26:34+08:00,8.53,0.77,12条读数
+D4-budget,runs/b3-budget/cost-ledger.csv,2026-12-12T00:40:31+08:00,8.49,2026-12-12T00:40:31+08:00,8.49,0.02,1条读数
+B4-feedback,experiments/dec-feedback/cost-ledger.csv,2026-12-14T23:34:52+08:00,8.47,2026-12-15T00:48:50+08:00,8.42,0.07,3条读数
+TOTAL,,2026-12-09T03:40:41+08:00,9.44,(现场查询),8.42,1.04,首末余额之差=1.02元
