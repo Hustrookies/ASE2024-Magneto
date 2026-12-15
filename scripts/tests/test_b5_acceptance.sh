@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# B5 六条验收标准的机械核验（常驻，入库）。
+#
+# 对应 SPEC2.md §4 B5 的 6 条验收标准。为什么必须机械核验：人读一遍就打勾，等于把
+# 「我看过」当成「它成立」。B0—B4 的教训是每一条验收标准都有一个能让它看起来通过、
+# 实际没通过的路径（负向断言空过、文件不存在被当成 0、免责句自己触发禁词、
+# git add 静默跳过被忽略的路径）。本脚本对每条都给出一手命令与一手输出。
+#
+# 三条自检纪律（B4 的核验脚本第一版在这三处都栽过）：
+#   ① 负向 grep 会被「驳斥句」自己触发。若文档为了更正而引用了禁用措辞，
+#      负向断言就会命中它自己。处置：改文档的措辞，不给检查开例外。
+#   ② `grep -c ... || echo 0` 会输出 "0\n0"（grep -c 打印 0 且退出 1）。
+#      一律用 `|| true` + `${VAR:-0}`。
+#   ③ 用 `grep -n` 之后再按 `^` 过滤注释是无效的：-n 会在行首加 "NN:"，锚点永不匹配。
+#
+# 用法：bash scripts/tests/test_b5_acceptance.sh
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT" || exit 1
+BI_ROOT="$(cd "$REPO_ROOT/.." && pwd)"          # /root/workspace/bishe（dec26 在这里，不在版本控制内）
+CW="scripts/count_words.py"
+CH2="docs/论文第2章-相关工作.md"
+REPORT="$BI_ROOT/dec26/中期进度报告.md"
+P2AUDIT="$BI_ROOT/dec26/P2验收自查.md"
+JANLIST="$BI_ROOT/dec26/1月任务清单草稿.md"
+
+PASS=0; FAIL=0; NOTE=0
+p(){ PASS=$((PASS+1)); echo "  ✅ $1"; }
+f(){ FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+n(){ NOTE=$((NOTE+1));  echo "  ⚠️  $1"; }
+# ge <实际> <下限> <说明>
+ge(){ if [ "$1" -ge "$2" ] 2>/dev/null; then p "$3（实得 $1 ≥ $2）"; else f "$3（实得 $1 < $2）"; fi; }
+eq(){ if [ "$1" = "$2" ]; then p "$3"; else f "$3（期望 [$2] 实得 [$1]）"; fi; }
+# cnt <文件> <ERE>  —— 命中行数；文件不存在时输出 0（不报错）
+cnt(){ local c; c=$(grep -cE "$2" "$1" 2>/dev/null || true); echo "${c:-0}"; }
+# rng <文件> <起始节标题ERE> <结束节标题ERE> <ERE>  —— 只在两节之间数命中行数
+rng(){
+  awk -v a="$2" -v b="$3" -v pat="$4" '
+    $0 ~ a {ins=1; next}
+    $0 ~ b {ins=0}
+    ins && $0 ~ pat {c++}
+    END{print c+0}' "$1" 2>/dev/null || echo 0
+}
+
+if [ ! -f "$CW" ]; then
+  f "count_words.py 不存在——字数类验收全部无从判定"
+  echo; echo "机械核验：通过 $PASS / 失败 $FAIL / 提示 $NOTE"; exit 1
+fi
+
+echo "════ 验收第 1 条：../dec26/中期进度报告.md ════"
+# （Task 4 填充）
+n "尚未填充（Task 4）"
+
+echo "════ 验收第 2 条：scripts/demo_midterm.sh（一条命令、≤5 min、附预期输出片段）════"
+# demo 本身的**行为**由 scripts/tests/test_demo_midterm.sh 守着（含 dry-run 的两臂命令构造、
+# 无凭证时响亮失败、jar sha 校验、对照表数据源、耗时方差警示）。这里只核三件事：
+# 交付物在场、那次真跑确实 PASS、以及 PASS 是在 5 分钟预算内拿到的。
+# **不在核验脚本里重跑 5 分钟**——那会让每次验收都烧机时与 LLM 额度。
+DM="scripts/demo_midterm.sh"
+DMDOC="docs/demo-midterm-expected.md"
+[ -f "$DM" ] && p "demo_midterm.sh 已入库" || f "demo_midterm.sh 已入库"
+[ -x "$DM" ] && p "demo_midterm.sh 可执行" || f "demo_midterm.sh 可执行"
+[ -s "$DMDOC" ] && p "预期输出片段已入库（$DMDOC）" || f "预期输出片段已入库（$DMDOC）"
+ge "$(cnt "$DMDOC" 'commons-validator')" 1 "预期输出点名了 validator 案例"
+ge "$(cnt "$DMDOC" 'VERDICT=PASS')" 1 "预期输出里有那次真跑的 VERDICT=PASS"
+# 「≤5 min」必须由转录下来的实测秒数判定，不能只看到 PASS 就算
+EL=$(grep -oE '^ELAPSED=[0-9]+' "$DMDOC" 2>/dev/null | head -1 | cut -d= -f2)
+BG=$(grep -oE '^BUDGET=[0-9]+'  "$DMDOC" 2>/dev/null | head -1 | cut -d= -f2)
+if [ -n "${EL:-}" ] && [ -n "${BG:-}" ]; then
+  p "预期输出里有实测计时（ELAPSED=${EL}s / BUDGET=${BG}s）"
+  if [ "$EL" -le 300 ] 2>/dev/null; then p "实测 ${EL}s ≤ 300s（5 min 上限）"; else f "实测 ${EL}s ≤ 300s"; fi
+  if [ "$EL" -le "$BG" ] 2>/dev/null; then p "实测未超脚本自设预算"; else f "实测未超脚本自设预算（${EL} > ${BG}）"; fi
+else
+  f "预期输出里有实测计时（没找到 ELAPSED=/BUDGET= 行）"
+fi
+# 两臂都要在场，且预期输出必须自带耗时方差的披露（三次真跑里总耗时方向翻转过）
+ge "$(cnt "$DMDOC" 'off（原版）')" 1 "预期输出含 off 臂"
+ge "$(cnt "$DMDOC" 'full（约束投影）')" 1 "预期输出含 full 臂"
+ge "$(cnt "$DMDOC" '单次运行|RNG 播种')" 1 "预期输出披露了「单次运行/无 RNG 播种」的方差来源"
+ge "$(cnt "$DMDOC" '方向翻转|翻到')" 1 "预期输出记录了耗时方向在重复运行间翻转过"
+# 快检查：--help 与「无凭证必须响亮失败」都不启动 JVM，可以在验收里跑
+bash "$DM" --help >/dev/null 2>&1 && p "--help 退出码 0" || f "--help 退出码 0"
+RC=$(env -u MAGNETO_GPT_TOKEN bash "$DM" --dry-run >/dev/null 2>&1; echo $?)
+[ "$RC" -ne 0 ] && p "无凭证时非零退出（rc=$RC，不会用空表冒充成功）" || f "无凭证时非零退出（实际 rc=0）"
+
+echo "════ 验收第 3 条：docs/论文第2章-相关工作.md ════"
+if [ -s "$CH2" ]; then
+  p "第 2 章文件存在且非空"
+else
+  f "第 2 章文件存在且非空（$CH2）"
+fi
+
+if [ -s "$CH2" ]; then
+  # 字数：口径由 scripts/count_words.py 的 docstring 固定，测试在 test_count_words.sh
+  TOT=$(python3 "$CW" "$CH2" 2>/dev/null | awk '$1=="total"{print $2}')
+  ge "${TOT:-0}" 3000 "全章字数 ≥3000（底线）"
+  if [ "${TOT:-0}" -ge 4000 ] 2>/dev/null; then
+    p "全章字数 ≥4000（达成，实得 ${TOT}）"
+  else
+    n "全章字数在 3000—3999 之间（实得 ${TOT:-0}）：达底线未达「达成」线"
+  fi
+  RT=$(python3 "$CW" --section 2.1-2.4 "$CH2" 2>/dev/null | awk '$1=="range_total"{print $2}')
+  ge "${RT:-0}" 2000 "2.1—2.3 三节合计 ≥2000 字"
+
+  # 引用数：参考文献小节里以 [数字] 开头的条目
+  REFS=$(awk '/^## *参考文献/{ins=1;next} ins && /^## /{ins=0} ins && /^\[[0-9]+\]/{c++} END{print c+0}' "$CH2")
+  ge "$REFS" 12 "参考文献条目 ≥12 篇"
+
+  eq "$(cnt "$CH2" '^## *2\.[1-6]')" "6" "六节齐全（## 2.1 … ## 2.6）"
+  ge "$(cnt "$CH2" '与本文的关系')" 5 "2.1—2.5 每节末都有「与本文的关系」（≥5）"
+
+  # 2.2 必须含三方数据集口径差异说明（SPEC2 把 0.3 决定三的披露前置到相关工作）
+  ge "$(rng "$CH2" '^## *2\.2' '^## *2\.3' 'vesta-evaluate|mimicry-evaluate|录制结果')" 2 \
+     "2.2 节含三方数据集口径差异（vesta-evaluate / mimicry-evaluate / 录制结果）"
+  ge "$(rng "$CH2" '^## *2\.2' '^## *2\.3' '49')" 1 "2.2 节明示客户端数是 49（差 1 未达 P2 的 50+）"
+  ge "$(cnt "$CH2" '未独立复现')" 1 "全章含「未独立复现」的披露"
+
+  # 2.6 三个 gap ↔ 三个创新点
+  ge "$(rng "$CH2" '^## *2\.6' '^## *(参考文献|$ZZZ)' '[Gg]ap|缺口')" 3 "2.6 节列出 ≥3 个 gap"
+  ge "$(rng "$CH2" '^## *2\.6' '^## *(参考文献|$ZZZ)' '创新点[一二三]')" 3 "2.6 节点名三个创新点"
+
+  # P1-1.5 点名的四个对比对象
+  for t in VULEUT FIKA LiveFuzz PoC-Gym; do
+    ge "$(cnt "$CH2" "$t")" 1 "第 2 章对比了 $t"
+  done
+
+  # 措辞纪律：无检验支撑时禁用方向性措辞。
+  # ⚠️ 这是负向断言，会被「驳斥句」自己触发——若命中，改文档措辞，不给检查开例外。
+  eq "$(cnt "$CH2" '显著优于|显著劣于|显著提升|显著下降')" "0" "全章不含无检验支撑的方向性措辞"
+
+  # KaTeX：0 失败
+  if node scripts/validate-katex.js "$CH2" >"$REPO_ROOT/.b5-katex.out" 2>&1; then
+    p "KaTeX 校验退出码 0（$(grep -oE '公式总数 [0-9]+.*' "$REPO_ROOT/.b5-katex.out" | head -1)）"
+  else
+    f "KaTeX 校验退出码 0"
+    tail -5 "$REPO_ROOT/.b5-katex.out" | sed 's/^/       /'
+  fi
+  rm -f "$REPO_ROOT/.b5-katex.out"
+else
+  f "第 2 章不存在，字数/引用/KaTeX 各项均无从判定（不得当成 0 通过）"
+fi
+
+echo "════ 验收第 4 条：../dec26/P2验收自查.md ════"
+# （Task 5 填充）
+n "尚未填充（Task 5）"
+
+echo "════ 验收第 5 条：../dec26/1月任务清单草稿.md ════"
+# （Task 5 填充）
+n "尚未填充（Task 5）"
+
+echo "════ 验收第 6 条：全月总账 ════"
+# （Task 6 填充）
+n "尚未填充（Task 6）"
+
+echo
+echo "════════════════════════════════"
+echo "机械核验：通过 $PASS / 失败 $FAIL / 提示 $NOTE"
+# ⚠️ 「全部可勾」这句话本身也可能是一份假绿：填充中的占位符记的是 NOTE 而不是 FAIL，
+# 于是 FAIL=0 会在 5 条验收还没检查时就宣布达标。所以先数占位符，有占位就**不许说这句**。
+# 退出码仍为 FAIL 的函数：占位符不算失败（否则 Task 4—6 期间 run_all.sh 会一直是红的、
+# 掩盖真正的失败），但 Task 7 有一条 TODO==0 的断言把「最终必须无占位」钉住。
+# ⚠️ 模式必须锚定 `^n "`：本行自己的 grep 命令也含这四个字，不锚定就会把自己数进去
+#    （第一版实得 6 而实际只有 5 处占位，于是打印出「只覆盖 0 / 6 条」）。
+TODO=$(grep -c '^n "尚未填充' "$0" 2>/dev/null || true)
+TODO=${TODO:-0}
+if [ "$TODO" -gt 0 ]; then
+  echo "⚠️  仍有 $TODO 处验收检查未填充 —— 本脚本目前只覆盖 $((6 - TODO)) / 6 条标准，"
+  echo "    不得据此勾选 SPEC2 §4 B5（Task 7 会以 TODO==0 为一条硬断言收尾）"
+  [ "$FAIL" -eq 0 ]
+  exit $?
+fi
+if [ "$FAIL" -eq 0 ]; then
+  echo "6 条验收标准全部可勾"
+else
+  echo "有 $FAIL 项不达成 —— 不许勾"
+fi
+[ "$FAIL" -eq 0 ]
