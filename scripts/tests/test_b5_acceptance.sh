@@ -49,8 +49,71 @@ if [ ! -f "$CW" ]; then
 fi
 
 echo "════ 验收第 1 条：../dec26/中期进度报告.md ════"
-# （Task 4 填充）
-n "尚未填充（Task 4）"
+if [ -s "$REPORT" ]; then
+  p "中期进度报告存在且非空（$REPORT）"
+else
+  f "中期进度报告存在且非空（$REPORT）"
+fi
+if [ -s "$REPORT" ]; then
+  eq "$(cnt "$REPORT" '^### 1\.[1-5]')" "5" "P1 五项逐节在场（### 1.1 … ### 1.5）"
+  eq "$(cnt "$REPORT" '^### 2\.[1-4]')" "4" "P2 四项逐节在场（### 2.1 … ### 2.4）"
+  # ⚠️ 正则里 `**` 的位置：报告写的是 `**状态：部分（…）**`，星号在**值之后**。
+#    第一版写成 `^\*\*状态：\*\*(完成|部分|未做)`，命中 0 —— 而 0 < 9 会红，
+#    所以这次不是空过；但若门槛写成 ≥0 就是一次静默的假绿。
+ge "$(cnt "$REPORT" '^\*\*状态：(完成|部分|未做)')" 9 "九项各自给出 完成/部分/未做 的状态标注"
+  ge "$(cnt "$REPORT" '^\*\*证据：\*\*')" 9 "九项各自给出证据路径"
+
+  # 证据路径必须**真实存在**。这是 Review Focus 4 的机械兜底：一份逐项打勾的报告，
+  # 读者只看得到勾；而一条指向不存在文件的路径，比一个空着不填的格子更糟——
+  # 它让「已核实」看起来成立过。相对仓库根与相对 /root/workspace/bishe 两种前缀都试。
+  MISSING=0; CHECKED=0
+  while IFS= read -r raw; do
+    for frag in $(printf '%s' "$raw" | tr ',;' '\n\n' | grep -oE '`[^`]+`' | tr -d '`'); do
+      case "$frag" in
+        */*|*.md|*.csv|*.json|*.sh|*.py|*.txt) ;;
+        *) continue ;;
+      esac
+      CHECKED=$((CHECKED+1))
+      if [ -e "$REPO_ROOT/$frag" ] || [ -e "$BI_ROOT/$frag" ] || [ -e "$frag" ]; then :; else
+        MISSING=$((MISSING+1)); echo "       缺失: $frag"
+      fi
+    done
+  done < <(grep -E '^\*\*证据：\*\*' "$REPORT")
+  ge "$CHECKED" 9 "从证据行里抽出的路径条数（≥9，实抽 $CHECKED）"
+  eq "$MISSING" "0" "抽出的证据路径全部真实存在（缺失 $MISSING 个）"
+
+  ge "$(cnt "$REPORT" '1 月安排|1月安排')" 4 "未做/部分项都给了 1 月安排（≥4 项：1.1/1.2/1.3/2.2/2.3）"
+
+  # 三项基线调整说明 + 评审修订摘要（SPEC2 B5 第 1 条明确要求）
+  ge "$(cnt "$REPORT" '决定一')" 1 "含 0.3 决定一（证据优先）的说明"
+  ge "$(cnt "$REPORT" '决定二')" 1 "含 0.3 决定二（curate 84 对）的说明"
+  ge "$(cnt "$REPORT" '决定三')" 1 "含 0.3 决定三（三方录制不复现）的说明"
+  ge "$(cnt "$REPORT" '7 (个 )?Critical')" 1 "含计划评审的 7 Critical"
+  ge "$(cnt "$REPORT" '11 (个 )?Important')" 1 "含计划评审的 11 Important"
+
+  # Review Focus 4：八项未完成/未达标必须被**正向**点名。
+  # 一律用正向断言——负向 grep 会被文档里的驳斥句自己触发（B3/B4 已复发多次）。
+  ge "$(cnt "$REPORT" '历史脆弱分数')" 1 "点名了未做项：历史脆弱分数（P1-1.1）"
+  ge "$(cnt "$REPORT" '上下文敏感分数|调用耦合度')" 1 "点名了悬空项：上下文敏感分数（既未实现也未正式顺延）"
+  ge "$(cnt "$REPORT" '自主编排|ReAct')" 1 "点名了部分项：ReAct 自主编排（P2-2.2）"
+  ge "$(cnt "$REPORT" '49')" 1 "点名了 49 个客户端差 1 未达 50（P2-2.3）"
+  ge "$(cnt "$REPORT" '证据不足')" 1 "点名了 B3 主判定为「证据不足」"
+  ge "$(cnt "$REPORT" '阈值|τ')" 1 "点名了阈值 τ 未系统标定（P1-1.2）"
+  ge "$(cnt "$REPORT" '102/108|102 / 108')" 1 "点名了 B2 验收第 3 条未达标（102/108 < 103）"
+  ge "$(cnt "$REPORT" 'PREREG')" 1 "点名了 B3 验收第 1 条的预注册时序问题"
+
+  # 措辞纪律
+  ge "$(cnt "$REPORT" 'walked|走通')" 1 "披露了 B4 的 walked 全 0 / 走通判据失去判别力"
+  ge "$(cnt "$REPORT" '单次新增|合并后')" 1 "主动说明了「≤5 条」指单次新增而非合并后总长"
+  eq "$(cnt "$REPORT" '显著优于|显著劣于|显著提升|显著下降')" "0" "不含无检验支撑的方向性措辞"
+  eq "$(cnt "$REPORT" '\.pptx')" "0" "不含 PPT 交付声称（PPT 由朱一丁本人完成，不在本会话范围）"
+  eq "$(cnt "$REPORT" 'sk-[A-Za-z0-9]')" "0" "不含密钥"
+  # B3 那一节不得把「证据不足」写成「无显著效应」（§5.2 第三类才是达标的那一类）
+  B3BAD=$(rng "$REPORT" '^### 1\.3' '^### 1\.4' '无显著效应')
+  eq "${B3BAD:-0}" "0" "1.3 节没有把「证据不足」写成达标的「无显著效应」"
+else
+  f "报告不存在，其余各项均无从判定（不得当成 0 通过）"
+fi
 
 echo "════ 验收第 2 条：scripts/demo_midterm.sh（一条命令、≤5 min、附预期输出片段）════"
 # demo 本身的**行为**由 scripts/tests/test_demo_midterm.sh 守着（含 dry-run 的两臂命令构造、
