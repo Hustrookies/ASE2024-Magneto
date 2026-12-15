@@ -205,12 +205,76 @@ else
 fi
 
 echo "════ 验收第 4 条：../dec26/P2验收自查.md ════"
-# （Task 5 填充）
-n "尚未填充（Task 5）"
+if [ -s "$P2AUDIT" ]; then
+  p "P2 自查表存在且非空（$P2AUDIT）"
+else
+  f "P2 自查表存在且非空（$P2AUDIT）"
+fi
+if [ -s "$P2AUDIT" ]; then
+  eq "$(cnt "$P2AUDIT" '^### 2\.[1-4]')" "4" "P2 四项逐节在场"
+  # ⚠️ 与第 1 条同一个坑：格式是 `**判定：部分**`，值在星号**内**、不在其后
+ge "$(cnt "$P2AUDIT" '^\*\*判定：(达成|部分|未达成)')" 4 "四项各自给出 达成/部分/未达成"
+  ge "$(cnt "$P2AUDIT" '^\*\*原文验收标志：\*\*')" 4 "四项各自抄录了 P2 的原文验收标志"
+  ge "$(cnt "$P2AUDIT" '^\*\*证据：\*\*')" 4 "四项各自给出证据路径"
+  ge "$(cnt "$P2AUDIT" '与调整后口径的差异')" 4 "四项各自给出与调整后口径的差异说明"
+  # 证据路径存在性（与第 1 条同一套兜底逻辑）
+  MISS4=0; CHK4=0
+  while IFS= read -r raw; do
+    for frag in $(printf '%s' "$raw" | tr ',;' '\n\n' | grep -oE '`[^`]+`' | tr -d '`'); do
+      case "$frag" in */*|*.md|*.csv|*.json|*.sh|*.py|*.txt) ;; *) continue ;; esac
+      CHK4=$((CHK4+1))
+      [ -e "$REPO_ROOT/$frag" ] || [ -e "$BI_ROOT/$frag" ] || [ -e "$frag" ] || { MISS4=$((MISS4+1)); echo "       缺失: $frag"; }
+    done
+  done < <(grep -E '^\*\*证据：\*\*' "$P2AUDIT")
+  ge "$CHK4" 4 "抽出的证据路径条数（实抽 $CHK4）"
+  eq "$MISS4" "0" "P2 自查表的证据路径全部真实存在"
+  # 三个必须出现的口径事实
+  ge "$(cnt "$P2AUDIT" '49')" 1 "2.3 明示客户端 49、差 1 未达 50"
+  ge "$(cnt "$P2AUDIT" '未独立复现|录制结果')" 1 "2.3 明示三方数据为录制结果、本文未独立复现"
+  ge "$(cnt "$P2AUDIT" '自主编排|ReAct')" 1 "2.2 明示自主编排顺延"
+  ge "$(cnt "$P2AUDIT" '定长')" 1 "2.2 明示已交付的是定长闭环"
+  ge "$(cnt "$P2AUDIT" '净化')" 1 "2.1 明示 Experience Store 不含净化"
+  ge "$(cnt "$P2AUDIT" 'walked|走通')" 1 "披露 B4 的走通判据失去判别力"
+  # 判定不得因「口径调整过」而上调
+  eq "$(cnt "$P2AUDIT" '^### 2\.2$')" "0" "2.2 的标题行带状态而不是光秃秃的编号（防止漏标）"
+  B22=$(rng "$P2AUDIT" '^### 2\.2' '^### 2\.3' '判定：部分')
+  ge "${B22:-0}" 1 "2.2 判定为「部分」而不是「达成」（上游计划 §附 的判定不得上调）"
+  B23=$(rng "$P2AUDIT" '^### 2\.3' '^### 2\.4' '判定：部分')
+  ge "${B23:-0}" 1 "2.3 判定为「部分」而不是「达成」"
+  eq "$(cnt "$P2AUDIT" '显著优于|显著劣于|显著提升|显著下降')" "0" "不含无检验支撑的方向性措辞"
+  eq "$(cnt "$P2AUDIT" '\.pptx')" "0" "不含 PPT 交付声称"
+  eq "$(cnt "$P2AUDIT" 'sk-[A-Za-z0-9]')" "0" "不含密钥"
+else
+  f "P2 自查表不存在，其余各项均无从判定"
+fi
 
 echo "════ 验收第 5 条：../dec26/1月任务清单草稿.md ════"
-# （Task 5 填充）
-n "尚未填充（Task 5）"
+if [ -s "$JANLIST" ]; then
+  p "1 月任务清单存在且非空（$JANLIST）"
+else
+  f "1 月任务清单存在且非空（$JANLIST）"
+fi
+if [ -s "$JANLIST" ]; then
+  # §七 有 16 项、SPEC2 §1 有 11 条非目标，去重后仍应 ≥25 行表格
+  ge "$(cnt "$JANLIST" '^\| ')" 25 "清单条目 ≥25 行（§七 16 项 + SPEC2 §1 11 条非目标，去重后）"
+  ge "$(cnt "$JANLIST" '[0-9]+ *(h|天|人日|小时)')" 20 "≥20 条带工作量估算"
+  ge "$(cnt "$JANLIST" '^ *\| *依赖|依赖\b')" 1 "有「依赖」这一维度"
+  # Review Focus 5：执行期新增项必须在场——只抄 §七 的 16 项会漏掉这些新账
+  for kw in '测量端点|走通判据' 'prompt 缓存|逐字重复' 'RNG 播种|真配对' 'groundtruth' \
+            '上下文敏感分数|调用耦合度' 'AMENDMENTS|修正案' 'cost-ledger' '支持度剪枝|经验净化' \
+            '规则 vs LLM|LLM 式' 'TestTimedOutException|junit'; do
+    ge "$(cnt "$JANLIST" "$kw")" 1 "含执行期新增项：$kw"
+  done
+  # 顺延项不得被悄悄丢掉：抽查 §七 里几项措辞独特的
+  for kw in '误报提前终止' '符号级约束表达' '回退到前一断点' '历史脆弱分数' 'Vesta'; do
+    ge "$(cnt "$JANLIST" "$kw")" 1 "含 §七 / §1 的顺延项：$kw"
+  done
+  ge "$(cnt "$JANLIST" 'deferred|遗留小项|Minor')" 1 "B0—B4 的 deferred minors 有归口"
+  eq "$(cnt "$JANLIST" '显著优于|显著劣于|显著提升|显著下降')" "0" "不含无检验支撑的方向性措辞"
+  eq "$(cnt "$JANLIST" 'sk-[A-Za-z0-9]')" "0" "不含密钥"
+else
+  f "1 月清单不存在，其余各项均无从判定"
+fi
 
 echo "════ 验收第 6 条：全月总账 ════"
 # （Task 6 填充）
